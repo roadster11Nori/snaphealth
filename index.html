@@ -242,6 +242,12 @@
           </div>
         </div>
 
+        <div class="box-soft stack" style="gap:6px">
+          <button id="btn-label" type="button" class="btn block">📋 裏面の栄養成分表示も撮る</button>
+          <div class="tiny muted">既製品は、パッケージの「栄養成分表示」を撮ると、表示どおりの数値で計算します（最大3枚）。<span id="extra-count"></span></div>
+          <input id="inp-label" type="file" accept="image/*" capture="environment" class="hidden" />
+        </div>
+
         <button id="btn-save" type="button" class="btn primary block">✅ この食事を記録する</button>
         <button id="btn-json" type="button" class="btn sm block">送信JSONを確認</button>
       </div>
@@ -790,7 +796,7 @@
     }
     function processPhoto(blob) {
       return loadImage(blob).then(function (img) {
-        return Promise.all([resize(img, 1024, 0.85), resize(img, 320, 0.75)]);
+        return Promise.all([resize(img, 1280, 0.85), resize(img, 320, 0.75)]);
       }).then(function (r) { return { full: r[0], thumb: r[1] }; });
     }
     function blobToB64(blob) {
@@ -850,6 +856,8 @@
             kcal: num(it.kcal, 4000), p: num(it.proteinG, 400), f: num(it.fatG, 400), c: num(it.carbsG, 600),
             fb: num(it.fiberG, 150), sg: num(it.sugarG, 400), na: num(it.sodiumMg, 15000)
           },
+          src: it.source === 'label' ? 'label' : 'estimate',
+          note: String(it.labelNote || '').trim().slice(0, 60),
           on: true
         };
       });
@@ -868,17 +876,27 @@
       properties: {
         name: { type: 'STRING' }, estimatedGrams: { type: 'NUMBER' }, kcal: { type: 'NUMBER' },
         proteinG: { type: 'NUMBER' }, fatG: { type: 'NUMBER' }, carbsG: { type: 'NUMBER' },
-        fiberG: { type: 'NUMBER' }, sugarG: { type: 'NUMBER' }, sodiumMg: { type: 'NUMBER' }
+        fiberG: { type: 'NUMBER' }, sugarG: { type: 'NUMBER' }, sodiumMg: { type: 'NUMBER' },
+        source: { type: 'STRING', enum: ['label', 'estimate'] },
+        labelNote: { type: 'STRING' }
       },
-      required: ['name', 'estimatedGrams', 'kcal', 'proteinG', 'fatG', 'carbsG']
+      required: ['name', 'estimatedGrams', 'kcal', 'proteinG', 'fatG', 'carbsG', 'source']
     };
-    function buildPrompt(correction, prev) {
+    function buildPrompt(correction, prev, nExtra) {
       var p =
         '日本の家庭料理や外食に精通した管理栄養士として、この食事画像を解析してください。' +
         '食卓全体の構成・器の種類・食材の表面の質感（果物の瑞々しさや切り口、煮物の照りや汁気、揚げ物の衣など）を注意深く観察し、' +
         '見た目が似ている食材（例：カットされた梨やリンゴとカブ・大根の煮物、豆腐とチーズなど）を混同しないよう慎重に判別してください。' +
         '写っている全料理の推定重量(g)・カロリー(kcal)・タンパク質(g)・脂質(g)・炭水化物(g)・食物繊維(g)・糖類(g)・ナトリウム(mg)を日本語のJSONで返してください。' +
-        'confidenceScoreは0〜100の整数にしてください。';
+        'confidenceScoreは0〜100の整数にしてください。' +
+        '\n\n【既製品・栄養成分表示の扱い】' +
+        '画像に「栄養成分表示」（パッケージ裏面などの表）が読み取れる商品は、見た目からの推定ではなく、表示されている数値を最優先で使ってください。' +
+        'その品目は source を "label" にし、labelNote に基準（例：「1袋(50g)あたり」「100gあたり」）を書いてください。' +
+        '表示が100gあたりや1食分あたりの場合は、実際に食べる量（内容量の全量が基本。写真から一部だけ食べると分かる場合はその量）に換算して、estimatedGramsと各栄養素にはその量の値を入れてください。' +
+        '食塩相当量(g)しか書かれていない場合は、ナトリウム(mg)＝食塩相当量(g)×393 で換算してください。' +
+        '表示のない項目（食物繊維・糖類など）は推定で補ってください。' +
+        '栄養成分表示が読み取れない品目は source を "estimate" にしてください。数値を推測で「表示どおり」と偽らないでください。' +
+        (nExtra ? '\n\n画像は全部で' + (nExtra + 1) + '枚あります。1枚目が食事全体、2枚目以降は商品の裏面・成分表示などの追加写真です。同じ商品を複数の画像で重複してカウントしないでください。' : '');
       if (correction && prev) {
         p += '\n\n【前回の解析結果】\n' + JSON.stringify(prev) +
           '\n\n【ユーザーからの修正指示（最優先で反映）】\n' + correction +
@@ -888,7 +906,7 @@
       }
       return p;
     }
-    function buildBody(prompt, b64, model, useThinking, hi) {
+    function buildBody(prompt, b64s, model, useThinking, hi) {
       var gen = {
         responseMimeType: 'application/json',
         responseSchema: {
@@ -907,17 +925,17 @@
         else if (model.indexOf('gemini-2.5') === 0 && !hi) gen.thinkingConfig = { thinkingBudget: 0 };
       }
       return {
-        contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: 'image/jpeg', data: b64 } }] }],
+        contents: [{ role: 'user', parts: [{ text: prompt }].concat(b64s.map(function (b) { return { inlineData: { mimeType: 'image/jpeg', data: b } }; })) }],
         generationConfig: gen
       };
     }
     // モデルを順番に試す単純なループ（同じモデルへの重複リトライが起きない）
-    async function callGemini(b64, o) {
+    async function callGemini(b64s, o) {
       var key = cfg.apikey.trim();
       if (!key) throw new Error('「⚙️ 設定」で Gemini API キーを設定してください');
       var models = o.hi ? MODELS_HI : MODELS;
       var timeout = o.hi ? 35000 : 25000;
-      var prompt = buildPrompt(o.correction, o.prev);
+      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1);
       var lastErr = null;
 
       for (var i = 0; i < models.length; i++) {
@@ -932,7 +950,7 @@
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-                body: JSON.stringify(buildBody(prompt, b64, model, useThinking, o.hi))
+                body: JSON.stringify(buildBody(prompt, b64s, model, useThinking, o.hi))
               },
               timeout, o.signal
             );
@@ -1000,7 +1018,7 @@
         setTab('settings');
         return;
       }
-      startTimer(reuse ? (o.correction ? 'ご指摘を反映して再計算中...' : '高精度で再解析中...') : 'AIが栄養素を解析中...');
+      startTimer(o.label ? '栄養成分表示を読み取り中...' : reuse ? (o.correction ? 'ご指摘を反映して再計算中...' : '高精度で再解析中...') : 'AIが栄養素を解析中...');
       setView('loading');
       try {
         var photo = null;
@@ -1011,8 +1029,14 @@
         }
         var full = photo ? photo.full : st.draft.full;
         if (!full) throw new Error('再解析する写真がありません');
-        var b64 = await blobToB64(full);
-        var ai = await callGemini(b64, {
+        var extras = photo ? [] : (st.draft.extra || []).slice();
+        if (o.label) {
+          setPhase('追加の写真を最適化しています...');
+          extras.push((await processPhoto(o.label)).full);
+          if (ctrl.signal.aborted) return;
+        }
+        var b64s = await Promise.all([full].concat(extras).map(blobToB64));
+        var ai = await callGemini(b64s, {
           correction: o.correction || '',
           prev: reuse && o.correction ? draftPrev() : null,
           hi: Boolean(o.hi),
@@ -1032,6 +1056,7 @@
             title: ai.title, tip: ai.tip, conf: ai.conf,
             meal: detectMeal(),
             time: nowLocal(),
+            extra: [],
             items: ai.items
           };
         } else {
@@ -1039,6 +1064,7 @@
           st.draft.tip = ai.tip;
           st.draft.conf = ai.conf;
           st.draft.items = ai.items;
+          st.draft.extra = extras;
         }
         $('res-correction').value = '';
         renderDraft();
@@ -1046,7 +1072,8 @@
         if (photo && cfg.auto) {
           await saveDraft(null);
         } else {
-          toast(reuse ? '再計算しました' : 'AI解析が完了しました');
+          var nl = ai.items.filter(function (i) { return i.src === 'label'; }).length;
+          toast(o.label ? (nl ? '栄養成分表示の数値を反映しました（' + nl + '品目）' : '表示を読み取れませんでした。文字が大きく写るように撮り直してください') : reuse ? '再計算しました' : 'AI解析が完了しました', o.label && !nl);
         }
       } catch (e) {
         if (ctrl.signal.aborted) return;
@@ -1090,6 +1117,9 @@
       $('btn-reset').textContent = d.id ? '編集をやめる' : '撮り直す';
       $('btn-save').textContent = d.id ? '✅ 変更を保存する' : '✅ この食事を記録する';
       $('btn-hi').disabled = !d.full;
+      $('btn-label').disabled = !d.full;
+      var ne = (d.extra || []).length;
+      $('extra-count').textContent = ne ? ' 追加写真：' + ne + '枚' : '';
       $('btn-recalc').disabled = !d.full;
       renderMealButtons();
       renderDraftItems();
@@ -1099,13 +1129,17 @@
         return '<button type="button" class="opt' + (st.draft.meal === m.id ? ' on' : '') + '" data-act="meal" data-v="' + m.id + '" style="padding:8px 2px;font-size:13px">' + m.label + '</button>';
       }).join('');
     }
+    function srcPill(it) {
+      if (it.src === 'label') return '<div style="margin:2px 0"><span class="pill ok">📋 ラベル値</span>' + (it.note ? ' <span class="tiny muted">' + esc(it.note) + '</span>' : '') + '</div>';
+      return '<div style="margin:2px 0"><span class="pill">🤖 推定</span></div>';
+    }
     function renderDraftItems() {
       var d = st.draft;
       $('res-items').innerHTML = d.items.map(function (it, i) {
         var off = it.on === false;
         return '<div class="li' + (off ? ' off' : '') + '" id="row-' + i + '">' +
           '<input type="checkbox" class="check" data-i="' + i + '"' + (off ? '' : ' checked') + ' aria-label="' + esc(it.name) + 'を含める">' +
-          '<div class="grow"><div class="name">' + esc(it.name) + '</div><div class="tiny muted" id="row-sub-' + i + '"></div></div>' +
+          '<div class="grow"><div class="name">' + esc(it.name) + '</div>' + srcPill(it) + '<div class="tiny muted" id="row-sub-' + i + '"></div></div>' +
           '<div style="text-align:right">' +
           '<div class="row" style="gap:4px;justify-content:flex-end">' +
           (it.g0 > 0
@@ -1159,6 +1193,16 @@
       if (!c) { toast('違っている点を入力してください（例：これは梨です）', true); return; }
       analyze({ correction: c });
     };
+    $('btn-label').onclick = function () {
+      if (!st.draft || !st.draft.full) return;
+      if ((st.draft.extra || []).length >= 3) { toast('追加の写真は3枚までです', true); return; }
+      $('inp-label').click();
+    };
+    $('inp-label').onchange = function (e) {
+      var f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (f && st.draft) analyze({ label: f, correction: $('res-correction').value.trim() });
+    };
     $('btn-hi').onclick = function () { analyze({ correction: $('res-correction').value.trim(), hi: true }); };
     $('res-correction').onkeydown = function (e) {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('btn-recalc').click(); }
@@ -1181,7 +1225,7 @@
       var d = st.draft;
       if (!d) return;
       var items = activeItems(d.items).map(function (it) {
-        return { key: it.key, name: it.name, g0: it.g0, g: it.g, n0: Object.assign({}, it.n0) };
+        return { key: it.key, name: it.name, g0: it.g0, g: it.g, n0: Object.assign({}, it.n0), src: it.src || 'estimate', note: it.note || '' };
       });
       if (!items.length) { toast('記録する料理を1つ以上選んでください', true); return; }
       var btn = $('btn-save');
@@ -1442,7 +1486,7 @@
       if (m.tip) html += '<div class="box-soft small"><b>💡 AIアドバイス：</b>' + esc(m.tip) + '</div>';
       html += '<div class="list">' + m.items.map(function (it) {
         var n = itemN(it);
-        return '<div class="li"><div class="grow"><div class="name">' + esc(it.name) + (it.g ? ' <span class="tiny muted" style="font-weight:400">約' + Math.round(it.g) + 'g</span>' : '') + '</div>' +
+        return '<div class="li"><div class="grow"><div class="name">' + esc(it.name) + (it.g ? ' <span class="tiny muted" style="font-weight:400">約' + Math.round(it.g) + 'g</span>' : '') + '</div>' + (it.src ? srcPill(it) : '') +
           '<div class="tiny muted">P ' + r1(n.p) + 'g / F ' + r1(n.f) + 'g / C ' + r1(n.c) + 'g</div></div><div class="small bold">' + Math.round(n.kcal) + ' kcal</div></div>';
       }).join('') + '</div>';
       if (m.sync.state === 'error' && m.sync.error) html += '<div class="box-soft tiny" style="color:var(--err-text)">送信エラー：' + esc(m.sync.error) + '</div>';
