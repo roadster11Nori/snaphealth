@@ -244,7 +244,8 @@
 
         <div class="box-soft stack" style="gap:6px">
           <button id="btn-label" type="button" class="btn block">📋 裏面の栄養成分表示も撮る</button>
-          <div class="tiny muted">既製品は、パッケージの「栄養成分表示」を撮ると、表示どおりの数値で計算します（最大3枚）。<span id="extra-count"></span></div>
+          <button id="btn-web" type="button" class="btn block">🌐 商品名でWeb検索して調べる</button>
+          <div class="tiny muted">既製品は、パッケージの「栄養成分表示」を撮ると、表示どおりの数値で計算します（最大3枚）。<span id="extra-count"></span><br>ラベルが読めないときは、商品名からWebで調べます（確認画面で内容を見てから反映します）。</div>
           <input id="inp-label" type="file" accept="image/*" capture="environment" class="hidden" />
         </div>
 
@@ -841,7 +842,7 @@
       });
     }
     function num(v, max) { v = Number(v); if (!isFinite(v) || v < 0) return 0; return Math.min(v, max); }
-    function normalizeAi(j) {
+    function normalizeAi(j, allowWeb) {
       if (!j || typeof j !== 'object') throw new Error('AIの返答の形式が正しくありません');
       var items = (Array.isArray(j.items) ? j.items : []).filter(function (it) {
         return it && String(it.name || '').trim();
@@ -856,7 +857,7 @@
             kcal: num(it.kcal, 4000), p: num(it.proteinG, 400), f: num(it.fatG, 400), c: num(it.carbsG, 600),
             fb: num(it.fiberG, 150), sg: num(it.sugarG, 400), na: num(it.sodiumMg, 15000)
           },
-          src: it.source === 'label' ? 'label' : 'estimate',
+          src: it.source === 'label' ? 'label' : (allowWeb && it.source === 'web') ? 'web' : 'estimate',
           note: String(it.labelNote || '').trim().slice(0, 60),
           on: true
         };
@@ -877,7 +878,7 @@
         name: { type: 'STRING' }, estimatedGrams: { type: 'NUMBER' }, kcal: { type: 'NUMBER' },
         proteinG: { type: 'NUMBER' }, fatG: { type: 'NUMBER' }, carbsG: { type: 'NUMBER' },
         fiberG: { type: 'NUMBER' }, sugarG: { type: 'NUMBER' }, sodiumMg: { type: 'NUMBER' },
-        source: { type: 'STRING', enum: ['label', 'estimate'] },
+        source: { type: 'STRING', enum: ['label', 'web', 'estimate'] },
         labelNote: { type: 'STRING' }
       },
       required: ['name', 'estimatedGrams', 'kcal', 'proteinG', 'fatG', 'carbsG', 'source']
@@ -930,16 +931,12 @@
       };
     }
     // モデルを順番に試す単純なループ（同じモデルへの重複リトライが起きない）
-    async function callGemini(b64s, o) {
+    async function geminiLoop(o) {
       var key = cfg.apikey.trim();
       if (!key) throw new Error('「⚙️ 設定」で Gemini API キーを設定してください');
-      var models = o.hi ? MODELS_HI : MODELS;
-      var timeout = o.hi ? 35000 : 25000;
-      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1);
       var lastErr = null;
-
-      for (var i = 0; i < models.length; i++) {
-        var model = models[i];
+      for (var i = 0; i < o.models.length; i++) {
+        var model = o.models[i];
         if (o.onStep) o.onStep(model, i);
         var useThinking = true;
         for (;;) {
@@ -950,9 +947,9 @@
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-                body: JSON.stringify(buildBody(prompt, b64s, model, useThinking, o.hi))
+                body: JSON.stringify(o.makeBody(model, useThinking))
               },
-              timeout, o.signal
+              o.timeout, o.signal
             );
           } catch (e) {
             if (o.signal.aborted) throw new Error('キャンセルしました');
@@ -963,16 +960,12 @@
           }
           if (r.status === 400 && useThinking) { useThinking = false; continue; } // 思考設定に非対応なら外して再試行
           if (r.status === 404 || r.status === 429 || r.status >= 500) {
-            lastErr = new Error(r.status === 429 ? 'AIが混み合っています。少し待ってからお試しください' : 'Gemini API エラー (' + r.status + ')');
+            lastErr = new Error(r.status === 429 ? 'AIが混み合っています（無料枠の上限の可能性もあります）。少し待ってからお試しください' : 'Gemini API エラー (' + r.status + ')');
             break;
           }
           if (!r.ok) throw new Error('Gemini API エラー (' + r.status + '): ' + r.text.slice(0, 180));
           try {
-            var j = JSON.parse(r.text);
-            var parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
-            var part = parts.find(function (p) { return p.text && !p.thought; });
-            if (!part) throw new Error('AIから解析結果が返りませんでした');
-            return normalizeAi(JSON.parse(part.text));
+            return o.parse(JSON.parse(r.text));
           } catch (e) {
             lastErr = e instanceof SyntaxError ? new Error('AIの返答を読み取れませんでした') : e;
             break;
@@ -980,6 +973,90 @@
         }
       }
       throw lastErr || new Error('解析に失敗しました');
+    }
+    function firstText(j) {
+      var parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      return parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('\n');
+    }
+    function callGemini(b64s, o) {
+      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1);
+      return geminiLoop({
+        models: o.hi ? MODELS_HI : MODELS,
+        timeout: o.hi ? 35000 : 25000,
+        signal: o.signal,
+        onStep: o.onStep,
+        makeBody: function (model, th) { return buildBody(prompt, b64s, model, th, o.hi); },
+        parse: function (j) {
+          var t = firstText(j);
+          if (!t) throw new Error('AIから解析結果が返りませんでした');
+          return normalizeAi(JSON.parse(t));
+        }
+      });
+    }
+
+    // ===== Web検索で商品の栄養成分を調べる（2段階：検索 → JSON整形）=====
+    function safeUrl(u) { return /^https:\/\//i.test(u || '') ? u : null; }
+    function webSearchStep(b64s, o) {
+      var prompt =
+        'この写真に写っている既製品（パッケージ商品・コンビニ商品・加工食品）を特定してください。' +
+        '商品名・メーカー・内容量が写真から読み取れる商品だけを対象にし、Google検索で、メーカー公式サイトなど信頼できるページから栄養成分表示' +
+        '（エネルギー・たんぱく質・脂質・炭水化物・食物繊維・糖類・食塩相当量またはナトリウム。何gあたり・何食分あたりか）を探してください。' +
+        '\n\n守ること：\n・検索で実際に確認できた数値だけを書く。推測で埋めない。他の商品や似た商品の数値を流用しない。' +
+        '\n・商品ごとに「商品名／メーカー／基準（例：1袋50gあたり）／各数値／どのページで確認したか」を日本語で簡潔に書く。' +
+        '\n・見つからない商品は「見つからない」と書く。手作り料理や外食など、パッケージ商品でないものは無視する。' +
+        (o.hint ? '\n\nユーザーからの補足：' + o.hint : '') +
+        (b64s.length > 1 ? '\n\n画像は' + b64s.length + '枚あります。1枚目が全体、2枚目以降は商品の裏面などの追加写真です。' : '');
+      return geminiLoop({
+        models: MODELS_HI,
+        timeout: 40000,
+        signal: o.signal,
+        onStep: o.onStep,
+        makeBody: function (model, th) {
+          var gen = {};
+          if (th && model.indexOf('gemini-3') === 0) gen.thinkingConfig = { thinkingLevel: 'low' };
+          return {
+            contents: [{ role: 'user', parts: [{ text: prompt }].concat(b64s.map(function (b) { return { inlineData: { mimeType: 'image/jpeg', data: b } }; })) }],
+            tools: [{ google_search: {} }],
+            generationConfig: gen
+          };
+        },
+        parse: function (j) {
+          var text = firstText(j);
+          var gm = (j.candidates && j.candidates[0] && j.candidates[0].groundingMetadata) || {};
+          var seen = {};
+          var sources = (gm.groundingChunks || []).map(function (c) { return c && c.web; }).filter(function (w) {
+            if (!w || !safeUrl(w.uri) || seen[w.uri]) return false;
+            seen[w.uri] = 1; return true;
+          }).slice(0, 4).map(function (w) { return { title: String(w.title || '参照ページ').slice(0, 50), uri: w.uri }; });
+          if (!text.trim()) throw new Error('検索結果が返りませんでした');
+          return { text: text, sources: sources };
+        }
+      });
+    }
+    function webStructureStep(research, prevItems, o) {
+      var prompt =
+        '次の【調査メモ】は、写真の既製品について、Web検索で確認した栄養成分の情報です。' +
+        '【現在の記録】の品目のうち、調査メモで数値が確認できた既製品だけを、その数値で置き換えたJSONを返してください。' +
+        '\n\nルール：\n・数値が調査メモに書かれている品目は source を "web" にし、labelNote に「商品名・基準（例：1袋50gあたり）」を書く。' +
+        '\n・表示が100gあたりや1食分あたりの場合は、現在の記録のグラム数（食べる量）に換算して、estimatedGramsと各栄養素にその量の値を入れる。' +
+        '\n・食塩相当量(g)しかない場合は、ナトリウム(mg)＝食塩相当量(g)×393。' +
+        '\n・調査メモに「見つからない」とある品目や、メモに無い品目は、現在の記録の値のまま変えない（source もそのまま）。' +
+        '\n・source が "label" の品目は絶対に変更しない。' +
+        '\n・メモに書かれていない数値を作らない。メモに無い項目（食物繊維・糖類など）は現在の記録か推定で補う。' +
+        '\n\n【現在の記録】\n' + JSON.stringify({ mealTitle: o.title, items: prevItems }) +
+        '\n\n【調査メモ】\n' + research;
+      return geminiLoop({
+        models: MODELS,
+        timeout: 25000,
+        signal: o.signal,
+        onStep: o.onStep,
+        makeBody: function (model, th) { return buildBody(prompt, [], model, th, false); },
+        parse: function (j) {
+          var t = firstText(j);
+          if (!t) throw new Error('AIから結果が返りませんでした');
+          return normalizeAi(JSON.parse(t), true);
+        }
+      });
     }
 
     // ===== 解析フロー =====
@@ -1002,7 +1079,7 @@
         mealTitle: d.title,
         items: activeItems(d.items).map(function (it) {
           var n = itemN(it);
-          return { name: it.name, estimatedGrams: Math.round(it.g), kcal: Math.round(n.kcal), proteinG: r1(n.p), fatG: r1(n.f), carbsG: r1(n.c) };
+          return { name: it.name, estimatedGrams: Math.round(it.g), kcal: Math.round(n.kcal), proteinG: r1(n.p), fatG: r1(n.f), carbsG: r1(n.c), fiberG: r1(n.fb), sugarG: r1(n.sg), sodiumMg: Math.round(n.na), source: it.src || 'estimate', labelNote: it.note || '' };
         })
       };
     }
@@ -1118,6 +1195,7 @@
       $('btn-save').textContent = d.id ? '✅ 変更を保存する' : '✅ この食事を記録する';
       $('btn-hi').disabled = !d.full;
       $('btn-label').disabled = !d.full;
+      $('btn-web').disabled = !d.full;
       var ne = (d.extra || []).length;
       $('extra-count').textContent = ne ? ' 追加写真：' + ne + '枚' : '';
       $('btn-recalc').disabled = !d.full;
@@ -1129,8 +1207,17 @@
         return '<button type="button" class="opt' + (st.draft.meal === m.id ? ' on' : '') + '" data-act="meal" data-v="' + m.id + '" style="padding:8px 2px;font-size:13px">' + m.label + '</button>';
       }).join('');
     }
+    function refLinks(it) {
+      if (!it.refs || !it.refs.length) return '';
+      return '<div class="tiny" style="margin:2px 0">参照：' + it.refs.map(function (r) {
+        var u = safeUrl(r.uri);
+        return u ? '<a class="link" style="font-size:12px" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(r.title) + '</a>' : '';
+      }).filter(Boolean).join(' / ') + '</div>';
+    }
     function srcPill(it) {
-      if (it.src === 'label') return '<div style="margin:2px 0"><span class="pill ok">📋 ラベル値</span>' + (it.note ? ' <span class="tiny muted">' + esc(it.note) + '</span>' : '') + '</div>';
+      var note = it.note ? ' <span class="tiny muted">' + esc(it.note) + '</span>' : '';
+      if (it.src === 'label') return '<div style="margin:2px 0"><span class="pill ok">📋 ラベル値</span>' + note + '</div>';
+      if (it.src === 'web') return '<div style="margin:2px 0"><span class="pill ok">🌐 Web値</span>' + note + '</div>' + refLinks(it);
       return '<div style="margin:2px 0"><span class="pill">🤖 推定</span></div>';
     }
     function renderDraftItems() {
@@ -1193,6 +1280,51 @@
       if (!c) { toast('違っている点を入力してください（例：これは梨です）', true); return; }
       analyze({ correction: c });
     };
+    async function webLookup() {
+      var d = st.draft;
+      if (!d || !d.full || st.analysis) return;
+      if (!cfg.apikey.trim()) { toast('「⚙️ 設定」で Gemini API キーを設定してください', true); return; }
+      var ctrl = new AbortController();
+      st.analysis = { ctrl: ctrl };
+      startTimer('Webで商品の栄養成分を調べ中...');
+      setView('loading');
+      try {
+        var b64s = await Promise.all([d.full].concat(d.extra || []).map(blobToB64));
+        var step = function (label) { return function (model, i) { setPhase(label + (i === 0 ? '' : '（別モデルに切替中）')); }; };
+        var found = await webSearchStep(b64s, { hint: $('res-correction').value.trim(), signal: ctrl.signal, onStep: step('Web検索中...') });
+        if (ctrl.signal.aborted) return;
+        if (!found.sources.length) throw new Error('参照できるWebページが見つかりませんでした。商品名を一言で補足するか、裏面を撮ってください');
+        var prev = draftPrev().items;
+        var out = await webStructureStep(found.text, prev, { title: d.title, signal: ctrl.signal, onStep: step('数値を整理中...') });
+        if (ctrl.signal.aborted) return;
+        out.items.forEach(function (it) { if (it.src === 'web') it.refs = found.sources; });
+        var nw = out.items.filter(function (it) { return it.src === 'web'; }).length;
+        setView('result');
+        if (!nw) { toast('この商品の栄養成分はWebで見つかりませんでした。裏面の表を撮るか、グラム数を直してください', true); return; }
+        st.webProposal = { items: out.items };
+        showWebProposal(out.items);
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        setView('result');
+        toast(e.message || 'Web検索に失敗しました', true);
+      } finally {
+        stopTimer();
+        if (st.analysis && st.analysis.ctrl === ctrl) st.analysis = null;
+      }
+    }
+    function showWebProposal(items) {
+      var html = '<div class="stack"><div class="small">Webで見つかった数値です。商品が合っているか確認してから反映してください。</div><div class="list">' +
+        items.map(function (it) {
+          var n = itemN(it);
+          return '<div class="li" style="align-items:flex-start"><div class="grow"><div class="name">' + esc(it.name) + (it.g ? ' <span class="tiny muted" style="font-weight:400">約' + Math.round(it.g) + 'g</span>' : '') + '</div>' +
+            srcPill(it) + '<div class="tiny muted">P ' + r1(n.p) + 'g / F ' + r1(n.f) + 'g / C ' + r1(n.c) + 'g</div></div>' +
+            '<div class="small bold">' + Math.round(n.kcal) + ' kcal</div></div>';
+        }).join('') + '</div>' +
+        '<div class="tiny muted">※ 参照ページの内容をAIが読み取っています。リンク先で数値を確認できます。違う商品のときは「反映しない」を選んでください。</div>' +
+        '<div class="g2"><button type="button" class="btn" data-act="web-cancel">反映しない</button><button type="button" class="btn primary" data-act="web-apply">この内容を反映</button></div></div>';
+      showModal('🌐 Webで見つかった栄養成分', html);
+    }
+    $('btn-web').onclick = webLookup;
     $('btn-label').onclick = function () {
       if (!st.draft || !st.draft.full) return;
       if ((st.draft.extra || []).length >= 3) { toast('追加の写真は3枚までです', true); return; }
@@ -1225,7 +1357,7 @@
       var d = st.draft;
       if (!d) return;
       var items = activeItems(d.items).map(function (it) {
-        return { key: it.key, name: it.name, g0: it.g0, g: it.g, n0: Object.assign({}, it.n0), src: it.src || 'estimate', note: it.note || '' };
+        return { key: it.key, name: it.name, g0: it.g0, g: it.g, n0: Object.assign({}, it.n0), src: it.src || 'estimate', note: it.note || '', refs: it.src === 'web' ? (it.refs || []).slice(0, 4) : undefined };
       });
       if (!items.length) { toast('記録する料理を1つ以上選んでください', true); return; }
       var btn = $('btn-save');
@@ -1637,6 +1769,16 @@
         case 'edit': openEdit(id); break;
         case 'del': deleteMeal(id); break;
         case 'send': sendMeal(id); break;
+        case 'web-cancel': st.webProposal = null; closeModal(); break;
+        case 'web-apply':
+          if (st.draft && st.webProposal) {
+            st.draft.items = st.webProposal.items;
+            st.webProposal = null;
+            closeModal();
+            renderDraft();
+            toast('Webの数値を反映しました');
+          }
+          break;
         case 'json-meal': {
           var m = findMeal(id);
           if (m) showModal('送信JSON', '<pre class="json">' + esc(JSON.stringify(payloadsFor(m), null, 2)) + '</pre>');
