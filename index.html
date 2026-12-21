@@ -860,6 +860,7 @@
           },
           src: it.source === 'label' ? 'label' : (allowWeb && it.source === 'web') ? 'web' : 'estimate',
           note: String(it.labelNote || '').trim().slice(0, 60),
+          prevName: String(it.prevName || '').trim().slice(0, 60),
           on: true
         };
       });
@@ -880,11 +881,12 @@
         proteinG: { type: 'NUMBER' }, fatG: { type: 'NUMBER' }, carbsG: { type: 'NUMBER' },
         fiberG: { type: 'NUMBER' }, sugarG: { type: 'NUMBER' }, sodiumMg: { type: 'NUMBER' },
         source: { type: 'STRING', enum: ['label', 'web', 'estimate'] },
-        labelNote: { type: 'STRING' }
+        labelNote: { type: 'STRING' },
+        prevName: { type: 'STRING' }
       },
       required: ['name', 'estimatedGrams', 'kcal', 'proteinG', 'fatG', 'carbsG', 'source']
     };
-    function buildPrompt(correction, prev, nExtra) {
+    function buildPrompt(correction, prev, nExtra, labelMode) {
       var p =
         '日本の家庭料理や外食に精通した管理栄養士として、この食事画像を解析してください。' +
         '食卓全体の構成・器の種類・食材の表面の質感（果物の瑞々しさや切り口、煮物の照りや汁気、揚げ物の衣など）を注意深く観察し、' +
@@ -899,7 +901,14 @@
         '表示のない項目（食物繊維・糖類など）は推定で補ってください。' +
         '栄養成分表示が読み取れない品目は source を "estimate" にしてください。数値を推測で「表示どおり」と偽らないでください。' +
         (nExtra ? '\n\n画像は全部で' + (nExtra + 1) + '枚あります。1枚目が食事全体、2枚目以降は商品の裏面・成分表示などの追加写真です。同じ商品を複数の画像で重複してカウントしないでください。' : '');
-      if (correction && prev) {
+      if (labelMode && prev) {
+        p += '\n\n【前回の解析結果】\n' + JSON.stringify(prev) +
+          '\n\n【今回の目的】追加の写真（栄養成分表示）を読み取り、該当する品目だけを表示値で置き換えてください。' +
+          '\n・表示値で置き換えた品目は、prevName に前回の解析結果での料理名をそのまま書く（新しい品目なら空にする）。' +
+          '\n・表示に該当しない品目（ドレッシング・ソース・付け合わせ・飲み物など）は、前回の値のまま必ず残す。勝手に削除・統合しない。' +
+          '\n・前回 source が "label" または "web" の品目は、今回の表示に該当しない限り変更しない。' +
+          (correction ? '\n\n【ユーザーからの補足（最優先で反映）】\n' + correction : '');
+      } else if (correction && prev) {
         p += '\n\n【前回の解析結果】\n' + JSON.stringify(prev) +
           '\n\n【ユーザーからの修正指示（最優先で反映）】\n' + correction +
           '\n\n修正指示に従って、該当する料理名・推定重量・カロリー・各栄養素・mealTitle・healthTipを再計算してください。指示で触れられていない料理はそのまま維持してください。';
@@ -983,7 +992,7 @@
       return parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('\n');
     }
     function callGemini(b64s, o) {
-      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1);
+      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1, o.labelMode);
       return geminiLoop({
         models: o.hi ? MODELS_HI : MODELS,
         timeout: o.hi ? 35000 : 25000,
@@ -1078,6 +1087,16 @@
     }
     function stopTimer() { clearInterval(loadTimer); loadTimer = null; }
 
+    // ラベル再解析でAIが落とした品目を元に戻す（置き換え元として名指しされた品目は除く）
+    function normName(n) { return String(n || '').replace(/[\s　()（）・、。]/g, '').toLowerCase(); }
+    function mergeLost(oldItems, newItems) {
+      var taken = {};
+      newItems.forEach(function (it) {
+        taken[normName(it.name)] = 1;
+        if (it.prevName) taken[normName(it.prevName)] = 1;
+      });
+      return oldItems.filter(function (it) { return !taken[normName(it.name)]; });
+    }
     function draftPrev() {
       var d = st.draft;
       return {
@@ -1120,7 +1139,8 @@
         var b64s = await Promise.all([full].concat(extras).map(blobToB64));
         var ai = await callGemini(b64s, {
           correction: o.correction || '',
-          prev: reuse && o.correction ? draftPrev() : null,
+          prev: reuse && (o.correction || o.label) ? draftPrev() : null,
+          labelMode: Boolean(o.label),
           hi: Boolean(o.hi),
           signal: ctrl.signal,
           onStep: function (model, i) { setPhase(i === 0 ? 'AIで解析中 (' + model + ')' : '別モデルに切替中 (' + model + ')'); }
@@ -1145,7 +1165,8 @@
           st.draft.title = ai.title;
           st.draft.tip = ai.tip;
           st.draft.conf = ai.conf;
-          st.draft.items = ai.items;
+          var restored = o.label ? mergeLost(st.draft.items, ai.items) : [];
+          st.draft.items = ai.items.concat(restored);
           st.draft.extra = extras;
         }
         $('res-correction').value = '';
@@ -1154,8 +1175,9 @@
         if (photo && cfg.auto) {
           await saveDraft(null);
         } else {
-          var nl = ai.items.filter(function (i) { return i.src === 'label'; }).length;
-          toast(o.label ? (nl ? '栄養成分表示の数値を反映しました（' + nl + '品目）' : '表示を読み取れませんでした。文字が大きく写るように撮り直してください') : reuse ? '再計算しました' : 'AI解析が完了しました', o.label && !nl);
+          var labeled = ai.items.filter(function (i) { return i.src === 'label'; }).map(function (i) { return i.name; });
+          var nl = labeled.length;
+          toast(o.label ? (nl ? '「' + labeled.join('」「') + '」にラベル値を反映しました' : '表示を読み取れませんでした。文字が大きく写るように撮り直してください') : reuse ? '再計算しました' : 'AI解析が完了しました', o.label && !nl);
         }
       } catch (e) {
         if (ctrl.signal.aborted) return;
