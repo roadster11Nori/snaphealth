@@ -45,8 +45,8 @@
     .badge{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--soft);color:var(--muted);white-space:nowrap}
     .badge.ok{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent-text)}
     .badge.warn{background:var(--warn-soft);border-color:var(--warn-line);color:var(--warn-text)}
-    .tabs{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line)}
-    .tab{padding:11px 4px;font-size:14px;font-weight:700;color:var(--muted);border-bottom:2px solid transparent}
+    .tabs{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line)}
+    .tab{padding:11px 2px;font-size:13px;white-space:nowrap;font-weight:700;color:var(--muted);border-bottom:2px solid transparent}
     .tab.on{color:var(--accent-text);border-bottom-color:var(--accent)}
     main{padding:16px;display:flex;flex-direction:column;gap:14px}
     .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px;box-shadow:var(--shadow)}
@@ -113,6 +113,18 @@
     .bars .goal{position:absolute;left:0;right:0;border-top:1px dashed var(--faint)}
     .lbls{display:flex;gap:6px;margin-top:4px}
     .lbls span{flex:1;text-align:center;font-size:11px;color:var(--muted)}
+    .radar{width:100%;max-width:400px;display:block;margin:0 auto}
+    .radar text{font-family:inherit}
+    .seg{display:grid;grid-template-columns:1fr 1fr;background:var(--soft);border-radius:12px;padding:3px;gap:3px}
+    .seg button{min-height:36px;border-radius:10px;font-weight:700;font-size:13px;color:var(--muted)}
+    .seg button.on{background:var(--card);color:var(--text);box-shadow:var(--shadow)}
+    .daynav{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .daynav .d{font-weight:800;font-size:17px;text-align:center;flex:1}
+    .pfc-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line)}
+    .pfc-row:first-child{border-top:0}
+    .pill.low{background:rgba(37,99,235,.12);color:var(--p)}
+    .pill.high{background:var(--warn-soft);color:var(--warn-text)}
+    .tap{cursor:pointer}
     .spin{font-size:34px;animation:bounce 1s infinite}
     @keyframes bounce{50%{transform:translateY(-8px)}}
     .alert{background:var(--warn-soft);border:1px solid var(--warn-line);color:var(--warn-text);border-radius:16px;padding:12px;display:flex;gap:10px;align-items:center;justify-content:space-between}
@@ -144,6 +156,7 @@
       <nav class="tabs">
         <button type="button" class="tab on" data-act="tab" data-v="capture">📷 記録</button>
         <button type="button" class="tab" data-act="tab" data-v="history">📜 履歴 (<span id="hist-count">0</span>)</button>
+        <button type="button" class="tab" data-act="tab" data-v="balance">📊 バランス</button>
         <button type="button" class="tab" data-act="tab" data-v="settings">⚙️ 設定</button>
       </nav>
     </div>
@@ -156,13 +169,14 @@
     </div>
 
     <!-- 本日の摂取サマリー -->
-    <section class="card">
+    <section class="card tap" data-act="tab" data-v="balance" aria-label="栄養バランスを見る">
       <div class="row between small muted"><span class="bold">🔥 今日の摂取（<span id="sum-meals">0</span>食）</span><span>目標 <span id="sum-target">2000</span> kcal</span></div>
       <div class="row between" style="margin:4px 0 8px;align-items:baseline">
         <div><span id="sum-kcal" class="big">0</span> <span class="small muted">kcal</span></div>
         <div class="row small bold" style="gap:10px"><span class="c-p">P <span id="sum-p">0</span>g</span><span class="c-f">F <span id="sum-f">0</span>g</span><span class="c-c">C <span id="sum-c">0</span>g</span></div>
       </div>
       <div id="sum-barwrap" class="bar"><div id="sum-bar" style="width:0%"></div></div>
+      <div class="tiny muted" style="text-align:right;margin-top:6px">📊 栄養バランスを見る ›</div>
     </section>
 
     <!-- ===== 記録タブ ===== -->
@@ -258,6 +272,32 @@
     <!-- ===== 履歴タブ ===== -->
     <div id="view-history" class="stack hidden"></div>
 
+    <!-- ===== バランスタブ ===== -->
+    <div id="view-balance" class="stack hidden">
+      <div class="card stack" style="gap:10px">
+        <div class="daynav">
+          <button type="button" class="icon-btn" data-act="bal-day" data-v="-1" aria-label="前の日">‹</button>
+          <div class="d" id="bal-date">今日</div>
+          <button type="button" class="icon-btn" data-act="bal-day" data-v="1" id="bal-next" aria-label="次の日">›</button>
+        </div>
+        <div class="seg">
+          <button type="button" data-act="bal-mode" data-v="day">1日</button>
+          <button type="button" data-act="bal-mode" data-v="week">7日平均</button>
+        </div>
+      </div>
+      <div class="card stack" style="gap:6px">
+        <div class="row between"><span class="small bold">🔺 PFCバランス</span><span class="tiny muted" id="bal-legend"></span></div>
+        <div id="bal-chart"></div>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden"><div id="bal-rows"></div></div>
+      <div class="card stack" id="bal-kcal" style="gap:8px"></div>
+      <div class="card stack" style="gap:6px">
+        <div class="small bold">💡 ひとこと</div>
+        <div id="bal-advice" class="small stack" style="gap:6px"></div>
+      </div>
+      <p class="tiny muted" style="margin:0 4px">※ 割合は P×4・F×9・C×4 kcal の合計に対する比率です。目安は厚生労働省「日本人の食事摂取基準（2025年版）」のエネルギー産生栄養素バランス（成人）。記録はAIの推定値がもとなので、目安としてご覧ください。年代は「⚙️ 設定」で変えられます。</p>
+    </div>
+
     <!-- ===== 設定タブ ===== -->
     <div id="view-settings" class="stack hidden">
       <div class="card stack">
@@ -297,6 +337,16 @@
           <button type="button" class="opt" data-act="theme" data-v="light">☀️ ライト</button>
           <button type="button" class="opt" data-act="theme" data-v="dark">🌙 ダーク</button>
         </div>
+      </div>
+
+      <div class="card stack">
+        <h2>🔺 PFCバランスの目安（年代）</h2>
+        <div class="g3">
+          <button type="button" class="opt" data-act="age" data-v="18">18〜49歳</button>
+          <button type="button" class="opt" data-act="age" data-v="50">50〜64歳</button>
+          <button type="button" class="opt" data-act="age" data-v="65">65歳以上</button>
+        </div>
+        <p class="tiny muted" style="margin:0">年代によって、たんぱく質の目安の下限が変わります（13%／14%／15%）。</p>
       </div>
 
       <div class="card stack">
@@ -397,7 +447,7 @@
 
     // ===== 設定（テーマの先読みのため localStorage に置く）=====
     var cfg = Object.assign(
-      { apikey: '', mode: 'demo', clientId: '', token: '', tokenExpiresAt: 0, split: false, auto: false, target: 2000, theme: 'system' },
+      { apikey: '', mode: 'demo', clientId: '', token: '', tokenExpiresAt: 0, split: false, auto: false, target: 2000, theme: 'system', age: '18' },
       loadJson('sh_cfg', {})
     );
     function saveCfg() {
@@ -556,9 +606,10 @@
     // ===== タブ =====
     function setTab(t) {
       st.tab = t;
-      ['capture', 'history', 'settings'].forEach(function (k) { $('view-' + k).classList.toggle('hidden', k !== t); });
+      ['capture', 'history', 'balance', 'settings'].forEach(function (k) { $('view-' + k).classList.toggle('hidden', k !== t); });
       document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('on', b.dataset.v === t); });
       if (t === 'history') renderHistory();
+      if (t === 'balance') renderBalance();
       if (t === 'settings') refreshStorageInfo();
       window.scrollTo(0, 0);
     }
@@ -711,6 +762,7 @@
       $('chk-split').checked = cfg.split;
       $('chk-autosend').checked = cfg.auto;
       renderModeButtons();
+      renderAgeButtons();
     }
     $('set-apikey').oninput = function (e) { cfg.apikey = e.target.value.trim(); saveCfg(); refreshStatus(); };
     $('set-clientid').oninput = function (e) {
@@ -1564,6 +1616,148 @@
       return st.syncing;
     }
 
+
+    // ===== 栄養バランス（PFC三角形）=====
+    var AXES = [
+      { k: 'p', name: 'たんぱく質', letter: 'P', kcal: 4, ang: -90, color: 'var(--p)' },
+      { k: 'f', name: '脂質', letter: 'F', kcal: 9, ang: 30, color: 'var(--f)' },
+      { k: 'c', name: '炭水化物', letter: 'C', kcal: 4, ang: 150, color: 'var(--c)' }
+    ];
+    function pfcRanges() {
+      var pLo = cfg.age === '65' ? 15 : cfg.age === '50' ? 14 : 13;
+      return { p: [pLo, 20], f: [20, 30], c: [50, 65] };
+    }
+    function renderAgeButtons() {
+      document.querySelectorAll('[data-act="age"]').forEach(function (b) { b.classList.toggle('on', b.dataset.v === (cfg.age || '18')); });
+    }
+    function parseKey(key) { var a = String(key).split('-').map(Number); return new Date(a[0], a[1] - 1, a[2], 12); }
+    function daySum(key) {
+      var ms = st.meals.filter(function (m) { return (m.time || '').indexOf(key) === 0; });
+      var s = ms.reduce(function (a, m) { var x = sumItems(m.items); for (var k in a) a[k] += x[k]; return a; }, EMPTY_SUM());
+      s.n = ms.length;
+      return s;
+    }
+    function balanceData() {
+      if (st.balMode === 'week') {
+        var tot = EMPTY_SUM(), days = 0, meals = 0;
+        for (var i = 0; i < 7; i++) {
+          var d = parseKey(st.balDate);
+          d.setDate(d.getDate() - i);
+          var s = daySum(dateKey(d));
+          if (s.n) { days++; meals += s.n; for (var k in tot) tot[k] += s[k]; }
+        }
+        if (days) for (var k2 in tot) tot[k2] /= days;
+        tot.n = meals; tot.days = days;
+        return tot;
+      }
+      var r = daySum(st.balDate);
+      r.days = r.n ? 1 : 0;
+      return r;
+    }
+    function judge(v, rg) { return v < rg[0] ? 'low' : v > rg[1] ? 'high' : 'ok'; }
+    function pt(cx, cy, ang, r) { var a = ang * Math.PI / 180; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; }
+    function poly(pts) { return pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' '); }
+
+    function radarSvg(pct, rg, has) {
+      var W = 400, H = 380, cx = 200, cy = 200, U = 82, MAX = U * 1.65;
+      var mid = function (a) { return (rg[a.k][0] + rg[a.k][1]) / 2; };
+      var rad = function (a, v) { return Math.min(MAX, U * v / mid(a)); };
+      var lo = AXES.map(function (a) { return pt(cx, cy, a.ang, rad(a, rg[a.k][0])); });
+      var hi = AXES.map(function (a) { return pt(cx, cy, a.ang, rad(a, rg[a.k][1])); });
+      var md = AXES.map(function (a) { return pt(cx, cy, a.ang, U); });
+      var svg = '<svg class="radar" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="PFCバランスの三角形">';
+      // 軸
+      AXES.forEach(function (a) {
+        var e = pt(cx, cy, a.ang, MAX);
+        svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + e[0].toFixed(1) + '" y2="' + e[1].toFixed(1) + '" stroke="var(--line)" stroke-width="1.5"/>';
+      });
+      // 理想の帯（下限〜上限）と理想の三角形
+      svg += '<path d="M' + poly(hi).replace(/ /g, ' L') + ' Z M' + poly(lo).replace(/ /g, ' L') + ' Z" fill="var(--accent)" fill-opacity="0.18" fill-rule="evenodd"/>';
+      svg += '<polygon points="' + poly(md) + '" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"/>';
+      // 現状の三角形
+      if (has) {
+        var cur = AXES.map(function (a) { return pt(cx, cy, a.ang, rad(a, pct[a.k])); });
+        svg += '<polygon points="' + poly(cur) + '" fill="var(--text)" fill-opacity="0.10" stroke="var(--text)" stroke-width="2.5" stroke-linejoin="round"/>';
+        AXES.forEach(function (a, i) {
+          var j = judge(pct[a.k], rg[a.k]);
+          var col = j === 'ok' ? 'var(--accent)' : j === 'high' ? 'var(--f)' : 'var(--p)';
+          svg += '<circle cx="' + cur[i][0].toFixed(1) + '" cy="' + cur[i][1].toFixed(1) + '" r="7" fill="' + col + '" stroke="var(--card)" stroke-width="2.5"/>';
+        });
+      }
+      // ラベル
+      var LB = { p: [200, 26, 'middle'], f: [392, 318, 'end'], c: [8, 318, 'start'] };
+      AXES.forEach(function (a) {
+        var L = LB[a.k], x = L[0], y = L[1], anc = L[2];
+        var j = has ? judge(pct[a.k], rg[a.k]) : 'ok';
+        var vcol = !has ? 'var(--muted)' : j === 'ok' ? 'var(--accent-text)' : j === 'high' ? 'var(--warn-text)' : 'var(--p)';
+        svg += '<text x="' + x + '" y="' + y + '" text-anchor="' + anc + '" font-size="14" font-weight="700" fill="var(--text)">' + a.letter + ' ' + a.name + '</text>';
+        svg += '<text x="' + x + '" y="' + (y + 26) + '" text-anchor="' + anc + '" font-size="24" font-weight="800" fill="' + vcol + '">' + (has ? Math.round(pct[a.k]) + '%' : '−') + '</text>';
+        svg += '<text x="' + x + '" y="' + (y + 44) + '" text-anchor="' + anc + '" font-size="12" fill="var(--muted)">目安 ' + rg[a.k][0] + '〜' + rg[a.k][1] + '%</text>';
+      });
+      if (!has) svg += '<text x="' + cx + '" y="' + (cy + 5) + '" text-anchor="middle" font-size="14" fill="var(--muted)">記録がありません</text>';
+      return svg + '</svg>';
+    }
+
+    function renderBalance() {
+      if (!st.balDate) st.balDate = dateKey(new Date());
+      if (!st.balMode) st.balMode = 'day';
+      var today = dateKey(new Date());
+      if (st.balDate > today) st.balDate = today;
+      var week = st.balMode === 'week';
+      var rg = pfcRanges();
+      var s = balanceData();
+      var e = { p: s.p * 4, f: s.f * 9, c: s.c * 4 };
+      var et = e.p + e.f + e.c;
+      var has = et > 0;
+      var pct = { p: has ? e.p / et * 100 : 0, f: has ? e.f / et * 100 : 0, c: has ? e.c / et * 100 : 0 };
+
+      var dl = fmtDay(st.balDate);
+      if (week) {
+        var st0 = parseKey(st.balDate); st0.setDate(st0.getDate() - 6);
+        dl = (st0.getMonth() + 1) + '/' + st0.getDate() + '〜' + (st.balDate === today ? '今日' : fmtDay(st.balDate));
+      }
+      $('bal-date').textContent = dl;
+      $('bal-next').disabled = st.balDate >= today;
+      document.querySelectorAll('[data-act="bal-mode"]').forEach(function (b) { b.classList.toggle('on', b.dataset.v === st.balMode); });
+      $('bal-legend').textContent = week ? (s.days ? '記録' + s.days + '日の平均' : '') : (s.n ? s.n + '食分' : '');
+      $('bal-chart').innerHTML = radarSvg(pct, rg, has) +
+        '<div class="row tiny muted" style="justify-content:center;gap:14px;flex-wrap:wrap">' +
+        '<span><span style="display:inline-block;width:14px;height:10px;background:var(--accent);opacity:.3;border-radius:2px;vertical-align:middle"></span> 理想の範囲</span>' +
+        '<span><span style="display:inline-block;width:16px;border-top:2px dashed var(--accent);vertical-align:middle"></span> 理想の中心</span>' +
+        '<span><span style="display:inline-block;width:16px;border-top:2.5px solid var(--text);vertical-align:middle"></span> ' + (week ? '7日平均' : 'この日') + '</span></div>';
+
+      var JL = { ok: ['ok', '適正'], low: ['low', '不足'], high: ['high', '多め'] };
+      $('bal-rows').innerHTML = AXES.map(function (a) {
+        var j = JL[judge(pct[a.k], rg[a.k])];
+        return '<div class="pfc-row"><div><div class="bold small" style="color:' + a.color + '">' + a.letter + ' ' + a.name + '</div><div class="tiny muted">' + r1(s[a.k]) + 'g ・ 目安 ' + rg[a.k][0] + '〜' + rg[a.k][1] + '%</div></div>' +
+          '<div class="bold">' + (has ? Math.round(pct[a.k]) + '%' : '−') + '</div>' +
+          (has ? '<span class="pill ' + j[0] + '">' + j[1] + '</span>' : '<span class="pill">−</span>') + '</div>';
+      }).join('');
+
+      var target = cfg.target || 2000;
+      var kc = Math.round(s.kcal);
+      var diff = target - kc;
+      $('bal-kcal').innerHTML =
+        '<div class="row between" style="align-items:baseline"><span class="small bold">🔥 ' + (week ? '1日平均のエネルギー' : 'エネルギー') + '</span><span><span class="big">' + kc.toLocaleString() + '</span> <span class="small muted">/ ' + target.toLocaleString() + ' kcal</span></span></div>' +
+        '<div class="bar' + (kc > target ? ' over' : '') + '"><div style="width:' + Math.min(100, Math.round(kc / target * 100)) + '%"></div></div>' +
+        '<div class="tiny muted">' + (!s.n ? '記録がありません' : diff >= 0 ? '目標まであと ' + diff.toLocaleString() + ' kcal' : '目標を ' + (-diff).toLocaleString() + ' kcal 上回っています') + '</div>';
+
+      var adv = [];
+      if (!has) adv.push('この' + (week ? '期間' : '日') + 'の記録がありません。食事を記録すると、バランスが表示されます。');
+      else {
+        var jp = judge(pct.p, rg.p), jf = judge(pct.f, rg.f), jc = judge(pct.c, rg.c);
+        if (jp === 'low') adv.push('たんぱく質が少なめです。肉・魚・卵・大豆製品を1品足すと目安に近づきます。');
+        if (jp === 'high') adv.push('たんぱく質がやや多めです。主食や野菜もバランスよく取りましょう。');
+        if (jf === 'high') adv.push('脂質が多めです。揚げ物や脂の多い料理を1品控えると目安に近づきます。');
+        if (jf === 'low') adv.push('脂質が少なめです。魚・ナッツ・オリーブオイルなどを少し取り入れても大丈夫です。');
+        if (jc === 'high') adv.push('炭水化物が多めです。主食を少し減らして、おかずを増やすとバランスが整います。');
+        if (jc === 'low') adv.push('炭水化物が少なめです。ごはんやパンなどの主食もしっかり取りましょう。');
+        if (!adv.length) adv.push('PFCバランスは目安の範囲内です。この調子です。');
+        if (!week && s.n === 1) adv.push('記録が1食だけなので、偏って見えることがあります。「7日平均」も見てみてください。');
+      }
+      $('bal-advice').innerHTML = adv.map(function (t) { return '<div>・' + esc(t) + '</div>'; }).join('');
+    }
+
     // ===== 履歴 =====
     function statusPill(m) {
       switch (m.sync.state) {
@@ -1776,6 +1970,16 @@
       var act = el.dataset.act, v = el.dataset.v, id = el.dataset.id;
       switch (act) {
         case 'tab': setTab(v); break;
+        case 'bal-day': {
+          var bd = parseKey(st.balDate);
+          bd.setDate(bd.getDate() + Number(v));
+          var today = dateKey(new Date());
+          st.balDate = dateKey(bd) > today ? today : dateKey(bd);
+          renderBalance();
+          break;
+        }
+        case 'bal-mode': st.balMode = v; renderBalance(); break;
+        case 'age': cfg.age = v; saveCfg(); renderAgeButtons(); break;
         case 'meal': if (st.draft) { st.draft.meal = v; renderMealButtons(); } break;
         case 'portion':
           if (st.draft) {
@@ -1903,6 +2107,7 @@
         if (document.hidden) return;
         refreshStatus();
         renderSummary();
+        if (st.tab === 'balance') renderBalance();
         syncAll();
       });
       setInterval(refreshStatus, 60000);
