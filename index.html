@@ -514,8 +514,22 @@
       modalSeq: 0
     };
 
+    // 食事区分ごとの時間帯（分）と代表時刻
+    var MEAL_SLOT = {
+      BREAKFAST: { from: 240, to: 659, rep: 480 },
+      LUNCH: { from: 660, to: 959, rep: 720 },
+      DINNER: { from: 1020, to: 1439, rep: 1140 }
+    };
+    function timeMin(t) { var m = /T(\d{2}):(\d{2})/.exec(t || ''); return m ? Number(m[1]) * 60 + Number(m[2]) : 0; }
+    function fitsSlot(meal, t) { var sl = MEAL_SLOT[meal]; if (!sl) return true; var x = timeMin(t); return x >= sl.from && x <= sl.to; }
+    // 並べ替え用の時刻：区分に合わない時刻は代表時刻として扱う（あとから記録した朝食が上に来ないように）
+    function sortMin(m) { return fitsSlot(m.meal, m.time) ? timeMin(m.time) : MEAL_SLOT[m.meal].rep; }
     function sortMeals() {
       st.meals.sort(function (a, b) {
+        var da = (a.time || '').slice(0, 10), dbk = (b.time || '').slice(0, 10);
+        if (da !== dbk) return dbk < da ? -1 : 1;
+        var d = sortMin(b) - sortMin(a);
+        if (d) return d;
         if (a.time !== b.time) return (b.time || '') < (a.time || '') ? -1 : 1;
         return (b.createdAt || 0) - (a.createdAt || 0);
       });
@@ -1349,7 +1363,7 @@
       updateTotals();
     });
     $('res-title').oninput = function (e) { if (st.draft) st.draft.title = e.target.value; };
-    $('res-time').onchange = function (e) { if (st.draft) st.draft.time = e.target.value; };
+    $('res-time').onchange = function (e) { if (st.draft) { st.draft.time = e.target.value; st.draft.timeEdited = true; } };
     $('res-img').onclick = function () { if (st.draft) openLightbox(st.draft.url, st.draft.title); };
     function clearDraft() {
       if (st.draft && st.draft.url) URL.revokeObjectURL(st.draft.url);
@@ -1980,7 +1994,18 @@
         }
         case 'bal-mode': st.balMode = v; renderBalance(); break;
         case 'age': cfg.age = v; saveCfg(); renderAgeButtons(); break;
-        case 'meal': if (st.draft) { st.draft.meal = v; renderMealButtons(); } break;
+        case 'meal':
+          if (st.draft) {
+            st.draft.meal = v;
+            // 時刻を手で直していなければ、区分に合わない時刻を代表時刻に寄せる
+            if (!st.draft.timeEdited && !fitsSlot(v, st.draft.time)) {
+              var rm = MEAL_SLOT[v].rep;
+              st.draft.time = (st.draft.time || nowLocal()).slice(0, 10) + 'T' + pad(Math.floor(rm / 60)) + ':' + pad(rm % 60);
+              $('res-time').value = st.draft.time;
+            }
+            renderMealButtons();
+          }
+          break;
         case 'portion':
           if (st.draft) {
             var f = Number(v);
