@@ -169,7 +169,7 @@
     </div>
 
     <!-- 本日の摂取サマリー -->
-    <section class="card tap" data-act="tab" data-v="balance" aria-label="栄養バランスを見る">
+    <section id="sum-card" class="card tap" data-act="bal-open" aria-label="今日の栄養バランスを見る">
       <div class="row between small muted"><span class="bold">🔥 今日の摂取（<span id="sum-meals">0</span>食）</span><span>目標 <span id="sum-target">2000</span> kcal</span></div>
       <div class="row between" style="margin:4px 0 8px;align-items:baseline">
         <div><span id="sum-kcal" class="big">0</span> <span class="small muted">kcal</span></div>
@@ -295,7 +295,7 @@
         <div class="small bold">💡 ひとこと</div>
         <div id="bal-advice" class="small stack" style="gap:6px"></div>
       </div>
-      <p class="tiny muted" style="margin:0 4px">※ 割合は P×4・F×9・C×4 kcal の合計に対する比率です。目安は厚生労働省「日本人の食事摂取基準（2025年版）」のエネルギー産生栄養素バランス（成人）。記録はAIの推定値がもとなので、目安としてご覧ください。年代は「⚙️ 設定」で変えられます。</p>
+      <p class="tiny muted" style="margin:0 4px">※ 割合は P×4・F×9・C×4 kcal の合計に対する比率です。目安は厚生労働省「日本人の食事摂取基準（2025年版）」のエネルギー産生栄養素バランス（成人）。グラムの目安は、目標カロリーから計算しています。お酒のアルコールは計算に入らないので、飲んだ日は実際より炭水化物の割合が低く出ます。記録はAIの推定値がもとなので、目安としてご覧ください。年代は「⚙️ 設定」で変えられます。</p>
     </div>
 
     <!-- ===== 設定タブ ===== -->
@@ -357,7 +357,10 @@
       <div class="card stack">
         <h2>💾 データ</h2>
         <div id="storage-info" class="small muted">確認中...</div>
-        <button id="btn-export" type="button" class="btn">記録を書き出す（JSON）</button>
+        <button id="btn-export" type="button" class="btn">⬇️ バックアップを書き出す（写真つき）</button>
+        <button id="btn-import" type="button" class="btn">⬆️ バックアップから戻す</button>
+        <input id="inp-import" type="file" class="hidden" />
+        <p class="tiny muted" style="margin:0">戻すときは、この端末にない記録だけを追加し、今ある記録は上書きしません。APIキーなどの設定は含まれないので、機種変更のときは入力し直してください。</p>
       </div>
     </div>
   </main>
@@ -385,8 +388,9 @@
     var GH_URL = 'https://health.googleapis.com/v4/users/me/dataTypes/nutrition-log/dataPoints';
     var GH_DEL_URL = 'https://health.googleapis.com/v4/users/me/dataTypes/nutrition-log/dataPoints:batchDelete';
     var GH_SCOPE = 'https://www.googleapis.com/auth/googlehealth.nutrition.writeonly';
-    var MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
-    var MODELS_HI = ['gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+    var MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'];
+    var MODELS_HI = ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
+    var MODELS_SEARCH = ['gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
     var MEALS = [
       { id: 'BREAKFAST', label: '🌅 朝食' },
       { id: 'LUNCH', label: '☀️ 昼食' },
@@ -491,7 +495,27 @@
           });
         });
       }
+      // 複数の保存を1つの処理にまとめる（全部成功するか、全部なかったことになる）
+      function commit(ops) {
+        return open().then(function (d) {
+          return new Promise(function (res, rej) {
+            var t = d.transaction(['meals', 'photos', 'kv'], 'readwrite');
+            t.oncomplete = function () { res(); };
+            t.onabort = function () {
+              var e = t.error;
+              rej(e && e.name === 'QuotaExceededError' ? new Error('端末の保存容量が不足しています') : (e || new Error('保存が中断されました')));
+            };
+            ops.forEach(function (o) {
+              var os = t.objectStore(o.store);
+              if (o.del !== undefined) os.delete(o.del);
+              else if (o.key !== undefined) os.put(o.put, o.key);
+              else os.put(o.put);
+            });
+          });
+        });
+      }
       return {
+        commit: commit,
         get: function (s, k) { return run(s, 'readonly', function (o) { return o.get(k); }); },
         all: function (s) { return run(s, 'readonly', function (o) { return o.getAll(); }); },
         put: function (s, v, k) { return run(s, 'readwrite', function (o) { return k === undefined ? o.put(v) : o.put(v, k); }); },
@@ -511,8 +535,10 @@
       pwaEvent: null,
       thumbUrls: new Map(),
       modalUrls: [],
-      modalSeq: 0
+      modalSeq: 0,
+      histDays: 30
     };
+    var HIST_STEP = 30;
 
     // 食事区分ごとの時間帯（分）と代表時刻
     var MEAL_SLOT = {
@@ -619,7 +645,9 @@
 
     // ===== タブ =====
     function setTab(t) {
+      if (t === 'balance' && st.tab !== 'balance') st.balDate = dateKey(new Date()); // 開くたびに今日から
       st.tab = t;
+      $('sum-card').classList.toggle('hidden', t === 'balance');
       ['capture', 'history', 'balance', 'settings'].forEach(function (k) { $('view-' + k).classList.toggle('hidden', k !== t); });
       document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('on', b.dataset.v === t); });
       if (t === 'history') renderHistory();
@@ -815,16 +843,137 @@
         setTab('settings');
       }
     };
+    // バックアップ：1行目が見出し、以降は1行に1件（記録または写真）。大きくても少しずつ読み書きできる
+    var bkBusy = false;
+    function lineBlob(o) { return new Blob([JSON.stringify(o), '\n']); }
+    function b64ToBlob(b) {
+      var bin = atob(b), u = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      return new Blob([u], { type: 'image/jpeg' });
+    }
+    async function runBackup(btn, busyText, job) {
+      if (bkBusy) return;
+      bkBusy = true;
+      var label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = busyText;
+      try { await job(function (t) { btn.textContent = busyText + ' ' + t; }); }
+      catch (e) { toast((e && e.message) || '失敗しました', true); }
+      finally { bkBusy = false; btn.disabled = false; btn.textContent = label; refreshStorageInfo(); }
+    }
     $('btn-export').onclick = function () {
-      var data = { app: 'SnapHealth', version: 2, exportedAt: new Date().toISOString(), meals: st.meals };
-      var url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = 'snaphealth-' + dateKey(new Date()) + '.json';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+      runBackup($('btn-export'), '書き出し中…', async function (progress) {
+        var meals = st.meals.slice(), lost = 0;
+        if (!meals.length) throw new Error('書き出す記録がありません');
+        var parts = [lineBlob({ app: 'SnapHealth', version: 3, exportedAt: new Date().toISOString(), count: meals.length })];
+        meals.forEach(function (m) { parts.push(lineBlob({ meal: m })); });
+        for (var i = 0; i < meals.length; i++) {
+          progress((i + 1) + '/' + meals.length);
+          if (!meals[i].photoId) continue;
+          try {
+            var ph = await db.get('photos', meals[i].photoId);
+            if (!ph) { lost++; continue; }
+            parts.push(lineBlob({ photo: meals[i].photoId, full: await blobToB64(ph.full || ph.thumb), thumb: await blobToB64(ph.thumb || ph.full) }));
+          } catch (e) { lost++; }
+        }
+        var blob = new Blob(parts, { type: 'application/json' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'snaphealth-backup-' + dateKey(new Date()) + '.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+        toast(meals.length + '件を書き出しました（' + (blob.size / 1048576).toFixed(1) + 'MB）' + (lost ? '。写真' + lost + '枚は読み込めず含まれていません' : ''));
+      });
+    };
+    async function eachLine(file, fn) {
+      var dec = new TextDecoder(), buf = '', step = 1 << 20;
+      for (var pos = 0; pos < file.size; pos += step) {
+        buf += dec.decode(await file.slice(pos, pos + step).arrayBuffer(), { stream: true });
+        var k = buf.lastIndexOf('\n');
+        if (k < 0) continue;
+        var lines = buf.slice(0, k).split('\n');
+        buf = buf.slice(k + 1);
+        for (var i = 0; i < lines.length; i++) if (lines[i].trim()) await fn(lines[i]);
+      }
+      buf += dec.decode();
+      if (buf.trim()) await fn(buf);
+    }
+    // 外から来たデータなので、形を確かめて必要な項目だけ取り込む
+    function cleanMeal(m) {
+      if (!m || typeof m.id !== 'string' || !m.id || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(m.time || '') || !Array.isArray(m.items)) return null;
+      var str = function (v, n) { return typeof v === 'string' ? v.slice(0, n) : ''; };
+      var n = function (v) { v = Number(v); return isFinite(v) && v >= 0 ? v : 0; };
+      var items = m.items.filter(function (it) { return it && it.n0; }).map(function (it) {
+        var n0 = {};
+        Object.keys(EMPTY_SUM()).forEach(function (k) { n0[k] = n(it.n0[k]); });
+        return {
+          key: str(it.key, 80) || uid(), name: str(it.name, 80) || '料理', g0: n(it.g0), g: n(it.g), n0: n0,
+          src: ['label', 'web'].indexOf(it.src) >= 0 ? it.src : 'estimate', note: str(it.note, 80),
+          refs: Array.isArray(it.refs) ? it.refs.slice(0, 4).map(function (r) { return { title: str(r && r.title, 50), uri: str(r && r.uri, 2000) }; }) : undefined
+        };
+      });
+      if (!items.length) return null;
+      var remote = {}, sy = m.sync || {}, synced = sy.state === 'synced';
+      if (sy.remote && typeof sy.remote === 'object') Object.keys(sy.remote).forEach(function (k) { if (typeof sy.remote[k] === 'string') remote[k] = sy.remote[k]; });
+      return {
+        id: m.id.slice(0, 80), createdAt: n(m.createdAt), updatedAt: n(m.updatedAt), time: m.time.slice(0, 16),
+        meal: MEALS.some(function (x) { return x.id === m.meal; }) ? m.meal : 'SNACK',
+        title: str(m.title, 120) || '食事の記録', tip: str(m.tip, 400), conf: m.conf == null ? null : n(m.conf),
+        photoId: str(m.photoId, 80) || null, srcText: str(m.srcText, 500), items: items,
+        // 未送信だった記録は、二重登録を避けるため自動では送らない（履歴から手動で送れる）
+        sync: { state: synced ? 'synced' : 'local', remote: remote, split: typeof sy.split === 'boolean' ? sy.split : null, error: '' }
+      };
+    }
+    $('btn-import').onclick = function () { $('inp-import').click(); };
+    $('inp-import').onchange = function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      runBackup($('btn-import'), '読み込み中…', async function (progress) {
+        var bad = 'SnapHealth のバックアップファイルではないようです';
+        var added = 0, same = 0, broken = 0, photos = 0, first = true;
+        async function addMeal(raw) {
+          var m = cleanMeal(raw);
+          if (!m) { broken++; return; }
+          if (findMeal(m.id)) { same++; return; }
+          await persistMeal(m);
+          st.meals.push(m);
+          added++;
+        }
+        var head = (await file.slice(0, 4096).text()).split('\n')[0].trim();
+        try {
+          if (head === '{') { // 以前の書き出し形式（写真なし）
+            var old;
+            try { old = JSON.parse(await file.text()); } catch (e2) { throw new Error(bad); }
+            if (old.app !== 'SnapHealth' || !Array.isArray(old.meals)) throw new Error(bad);
+            for (var i = 0; i < old.meals.length; i++) await addMeal(old.meals[i]);
+          } else {
+            await eachLine(file, async function (line) {
+              var o;
+              try { o = JSON.parse(line); } catch (e2) { if (first) throw new Error(bad); broken++; return; }
+              if (first) { if (!o || o.app !== 'SnapHealth') throw new Error(bad); first = false; return; }
+              if (o.meal) { await addMeal(o.meal); progress(added + '件'); return; }
+              if (typeof o.photo === 'string' && st.meals.some(function (m) { return m.photoId === o.photo; }) && !(await db.get('photos', o.photo))) {
+                var full, thumb;
+                try { full = b64ToBlob(o.full); thumb = b64ToBlob(o.thumb); } catch (e2) { broken++; return; }
+                await db.put('photos', { full: full, thumb: thumb }, o.photo);
+                photos++;
+                progress('写真' + photos + '枚');
+              }
+            });
+            if (first) throw new Error(bad);
+          }
+        } finally {
+          sortMeals();
+          renderSummary();
+          refreshStatus();
+        }
+        requestPersist();
+        toast(added + '件の記録と写真' + photos + '枚を戻しました' + (same ? '（すでにある' + same + '件はそのまま）' : '') + (broken ? '。読めないデータが' + broken + '件ありました' : ''), broken > 0);
+      });
     };
 
     // ===== PWA =====
@@ -1012,7 +1161,6 @@
       };
       if (useThinking) {
         if (model.indexOf('gemini-3') === 0) gen.thinkingConfig = { thinkingLevel: hi ? 'low' : 'minimal' };
-        else if (model.indexOf('gemini-2.5') === 0 && !hi) gen.thinkingConfig = { thinkingBudget: 0 };
       }
       return {
         contents: [{ role: 'user', parts: [{ text: prompt }].concat(b64s.map(function (b) { return { inlineData: { mimeType: 'image/jpeg', data: b } }; })) }],
@@ -1102,7 +1250,7 @@
         (o.hint ? '\n\nユーザーからの補足：' + o.hint : '') +
         (!o.text && b64s.length > 1 ? '\n\n画像は' + b64s.length + '枚あります。1枚目が全体、2枚目以降は商品の裏面などの追加写真です。' : '');
       return geminiLoop({
-        models: MODELS_HI,
+        models: MODELS_SEARCH,
         quotaMsg: 'Google検索は、Gemini APIの無料枠では使えません（429）。AI Studioで課金設定をすると使えます。使わない場合は「📋 裏面の栄養成分表示」を撮ってください',
         timeout: 40000,
         signal: o.signal,
@@ -1140,6 +1288,7 @@
         '\n・食塩相当量(g)しかない場合は、ナトリウム(mg)＝食塩相当量(g)×393。' +
         '\n・調査メモに「見つからない」とある品目や、メモに無い品目は、現在の記録の値のまま変えない（source もそのまま）。' +
         '\n・source が "label" の品目は絶対に変更しない。' +
+        '\n・現在の記録の品目は、ドレッシングや付け合わせも含めて全部返す。削除・統合しない。料理名を変えた品目は、prevName に元の料理名をそのまま書く。' +
         '\n・メモに書かれていない数値を作らない。メモに無い項目（食物繊維・糖類など）は現在の記録か推定で補う。' +
         '\n\n【現在の記録】\n' + JSON.stringify({ mealTitle: o.title, items: prevItems }) +
         '\n\n【調査メモ】\n' + research;
@@ -1239,7 +1388,6 @@
             id: null,
             text: text,
             photoId: photo ? uid() : null,
-            photoSaved: false,
             full: photo ? photo.full : null,
             thumb: photo ? photo.thumb : null,
             url: photo ? URL.createObjectURL(photo.full) : '',
@@ -1435,8 +1583,9 @@
         var nw = out.items.filter(function (it) { return it.src === 'web'; }).length;
         setView('result');
         if (!nw) { toast('この商品の栄養成分はWebで見つかりませんでした。裏面の表を撮るか、グラム数を直してください', true); return; }
-        st.webProposal = { items: out.items };
-        showWebProposal(out.items);
+        var webItems = out.items.concat(mergeLost(d.items, out.items));
+        st.webProposal = { items: webItems };
+        showWebProposal(activeItems(webItems));
       } catch (e) {
         if (ctrl.signal.aborted) return;
         setView('result');
@@ -1481,9 +1630,13 @@
     };
 
     // ===== 保存 =====
+    function addToDelQueue(names) {
+      names.forEach(function (n) { if (st.delQueue.indexOf(n) < 0) st.delQueue.push(n); });
+    }
+    function dropFromDelQueue(names) { st.delQueue = st.delQueue.filter(function (n) { return names.indexOf(n) < 0; }); }
     async function queueDelete(names) {
       if (!names.length) return;
-      names.forEach(function (n) { if (st.delQueue.indexOf(n) < 0) st.delQueue.push(n); });
+      addToDelQueue(names);
       await db.put('kv', st.delQueue, 'deleteQueue');
     }
     // authPromise: タップ直後に開始した再認証（あれば）
@@ -1511,20 +1664,27 @@
           title: (d.title || '').trim() || '食事の記録',
           tip: d.tip || '',
           conf: d.conf,
-          photoId: d.full ? d.photoId : null,
-          srcText: d.full ? '' : (d.text || ''),
+          photoId: d.photoId || null,
+          srcText: d.photoId ? '' : (d.text || ''),
           items: items,
           sync: { state: state, remote: {}, split: null, error: '' }
         };
-        if (d.full && !d.photoSaved && !existing) {
-          await db.put('photos', { full: d.full, thumb: d.thumb }, d.photoId);
-          d.photoSaved = true;
-        }
+        // 送信処理と重なっても古い内容に戻らないよう、先に差し替えてから保存する
         var oldNames = existing ? remoteNames(existing) : [];
-        await queueDelete(oldNames); // 編集時は古い送信分を消してから送り直す
-        await persistMeal(meal);
-
         if (existing) st.meals[st.meals.indexOf(existing)] = meal; else st.meals.push(meal);
+        addToDelQueue(oldNames); // 編集時は古い送信分を消してから送り直す
+        var ops = [{ store: 'meals', put: meal }];
+        if (d.full && !existing) ops.push({ store: 'photos', put: { full: d.full, thumb: d.thumb }, key: d.photoId });
+        if (oldNames.length) ops.push({ store: 'kv', put: st.delQueue, key: 'deleteQueue' });
+        try {
+          await db.commit(ops);
+        } catch (e) {
+          var at = st.meals.indexOf(meal);
+          if (at >= 0) { if (existing) st.meals[at] = existing; else st.meals.splice(at, 1); }
+          dropFromDelQueue(oldNames);
+          throw e;
+        }
+
         sortMeals();
         requestPersist();
         var wasEdit = Boolean(existing);
@@ -1538,7 +1698,7 @@
           if (authPromise) await authPromise.catch(function () {});
           if (isTokenValid()) {
             toast(wasEdit ? '変更を保存しました。Google Health に送信中…' : 'スマホに保存しました。Google Health に送信中…');
-            syncAll();
+            syncAll(true);
           } else {
             toast('スマホに保存しました。上の「要再認証」を押すと Google Health に送信します');
           }
@@ -1596,7 +1756,10 @@
         body: JSON.stringify(body)
       }, 20000, null);
     }
+    // 送信中に編集・削除された記録は、もう一覧にない
+    function isCurrent(m) { return st.meals.indexOf(m) >= 0; }
     async function markErr(m, msg) {
+      if (!isCurrent(m)) return 'stale';
       m.sync.state = 'error';
       m.sync.error = msg;
       await persistMeal(m);
@@ -1608,6 +1771,7 @@
       var units = unitsFor(m);
       for (var i = 0; i < units.length; i++) {
         var u = units[i];
+        if (!isCurrent(m)) return 'stale';
         if (Object.prototype.hasOwnProperty.call(m.sync.remote, u.key)) continue;
         var r;
         try { r = await ghFetch(GH_URL, buildPayload(m, u.items, u.name)); }
@@ -1616,32 +1780,49 @@
         if (!r.ok) return markErr(m, 'Health API (' + r.status + ') ' + r.text.slice(0, 150));
         var j = null;
         try { j = JSON.parse(r.text); } catch (e) {}
-        m.sync.remote[u.key] = (j && ((j.response && j.response.name) || j.name)) || null;
+        var name = (j && ((j.response && j.response.name) || j.name)) || null;
+        if (!isCurrent(m)) { // 送った直後に編集・削除されていたら、送った分は消す
+          if (name) { await queueDelete([name]); st.syncAgain = true; }
+          return 'stale';
+        }
+        m.sync.remote[u.key] = name;
         await persistMeal(m);
       }
+      if (!isCurrent(m)) return 'stale';
       m.sync.state = 'synced';
       m.sync.error = '';
       m.sync.at = Date.now();
       await persistMeal(m);
       return 'ok';
     }
+    // Google Health 側の削除。まとめて失敗したら1件ずつ試し、1件の失敗で残りを止めない
+    async function flushDeletes() {
+      async function send(names) {
+        try { var r = await ghFetch(GH_DEL_URL, { names: names }); return r.ok ? 200 : r.status; }
+        catch (e) { return 0; }
+      }
+      async function done(names) { dropFromDelQueue(names); await db.put('kv', st.delQueue, 'deleteQueue'); }
+      var names = st.delQueue.slice();
+      var code = await send(names);
+      if (code === 200) { await done(names); return 'ok'; }
+      if (code === 401) { clearToken(); return 'auth'; }
+      if (code !== 400 && code !== 404) return 'later'; // 混雑や通信エラーは次回に回す
+      var gaveUp = 0;
+      for (var i = 0; i < names.length; i++) {
+        var c = names.length === 1 ? code : await send([names[i]]);
+        if (c === 401) { clearToken(); return 'auth'; }
+        if (c === 200 || c === 404) await done([names[i]]);
+        else if (c === 400) { await done([names[i]]); gaveUp++; }
+        else return 'later';
+      }
+      if (gaveUp) toast('Google Health 側の' + gaveUp + '件を削除できませんでした。Google Health アプリで確認してください', true);
+      return 'ok';
+    }
     async function runSync() {
       if (cfg.mode !== 'live' || !isTokenValid() || navigator.onLine === false) return;
       var authLost = false;
 
-      if (st.delQueue.length) {
-        var names = st.delQueue.slice();
-        try {
-          var r = await ghFetch(GH_DEL_URL, { names: names });
-          if (r.ok || r.status === 404) {
-            st.delQueue = st.delQueue.filter(function (n) { return names.indexOf(n) < 0; });
-            await db.put('kv', st.delQueue, 'deleteQueue');
-          } else if (r.status === 401) {
-            clearToken();
-            authLost = true;
-          }
-        } catch (e) { /* 次回また試す */ }
-      }
+      if (st.delQueue.length) authLost = (await flushDeletes()) === 'auth';
 
       var sent = 0, failed = 0;
       if (!authLost) {
@@ -1649,21 +1830,24 @@
         for (var i = 0; i < targets.length; i++) {
           var res = await syncMeal(targets[i]);
           if (res === 'auth') { authLost = true; break; }
-          if (res === 'ok') sent++; else failed++;
+          if (res === 'ok') sent++; else if (res === 'err') failed++;
         }
       }
       if (authLost) toast('Google Health の認証が切れました。上の「要再認証」を押してください', true);
       else if (failed) toast(failed + '件を送信できませんでした。履歴から再送できます', true);
       else if (sent) toast('Google Health に ' + sent + '件送信しました');
     }
-    function syncAll() {
-      if (st.syncing) return st.syncing;
+    // again: 送信中に新しい変更があったとき、終わったあとでもう一度送る
+    function syncAll(again) {
+      if (st.syncing) { if (again) st.syncAgain = true; return st.syncing; }
+      st.syncAgain = false;
       st.syncing = runSync().catch(function (e) {
         toast('同期エラー：' + (e.message || e), true);
       }).finally(function () {
         st.syncing = null;
         refreshStatus();
         if (st.tab === 'history') renderHistory();
+        if (st.syncAgain) syncAll();
       });
       refreshStatus();
       return st.syncing;
@@ -1712,8 +1896,9 @@
     function poly(pts) { return pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' '); }
 
     function radarSvg(pct, rg, has) {
-      var W = 400, H = 380, cx = 200, cy = 200, U = 82, MAX = U * 1.65;
+      var W = 400, H = 380, cx = 200, cy = 222, U = 82, MAX = U * 1.65;
       var mid = function (a) { return (rg[a.k][0] + rg[a.k][1]) / 2; };
+      var over = function (a) { return U * pct[a.k] / mid(a) > MAX; };
       var rad = function (a, v) { return Math.min(MAX, U * v / mid(a)); };
       var lo = AXES.map(function (a) { return pt(cx, cy, a.ang, rad(a, rg[a.k][0])); });
       var hi = AXES.map(function (a) { return pt(cx, cy, a.ang, rad(a, rg[a.k][1])); });
@@ -1735,16 +1920,19 @@
           var j = judge(pct[a.k], rg[a.k]);
           var col = j === 'ok' ? 'var(--accent)' : j === 'high' ? 'var(--f)' : 'var(--p)';
           svg += '<circle cx="' + cur[i][0].toFixed(1) + '" cy="' + cur[i][1].toFixed(1) + '" r="7" fill="' + col + '" stroke="var(--card)" stroke-width="2.5"/>';
+          if (over(a)) { // 図に収まらない値は、外向きの矢印で示す
+            svg += '<polygon class="over-mark" points="' + poly([pt(cx, cy, a.ang, MAX + 30), pt(cur[i][0], cur[i][1], a.ang + 32, 12), pt(cur[i][0], cur[i][1], a.ang - 32, 12)]) + '" fill="' + col + '"/>';
+          }
         });
       }
       // ラベル
-      var LB = { p: [200, 26, 'middle'], f: [392, 318, 'end'], c: [8, 318, 'start'] };
+      var LB = { p: [200, 14, 'middle'], f: [392, 330, 'end'], c: [8, 330, 'start'] };
       AXES.forEach(function (a) {
         var L = LB[a.k], x = L[0], y = L[1], anc = L[2];
         var j = has ? judge(pct[a.k], rg[a.k]) : 'ok';
         var vcol = !has ? 'var(--muted)' : j === 'ok' ? 'var(--accent-text)' : j === 'high' ? 'var(--warn-text)' : 'var(--p)';
         svg += '<text x="' + x + '" y="' + y + '" text-anchor="' + anc + '" font-size="14" font-weight="700" fill="var(--text)">' + a.letter + ' ' + a.name + '</text>';
-        svg += '<text x="' + x + '" y="' + (y + 26) + '" text-anchor="' + anc + '" font-size="24" font-weight="800" fill="' + vcol + '">' + (has ? Math.round(pct[a.k]) + '%' : '−') + '</text>';
+        svg += '<text x="' + x + '" y="' + (y + 26) + '" text-anchor="' + anc + '" font-size="24" font-weight="800" fill="' + vcol + '">' + (has ? pct[a.k].toFixed(1) + '%' : '−') + '</text>';
         svg += '<text x="' + x + '" y="' + (y + 44) + '" text-anchor="' + anc + '" font-size="12" fill="var(--muted)">目安 ' + rg[a.k][0] + '〜' + rg[a.k][1] + '%</text>';
       });
       if (!has) svg += '<text x="' + cx + '" y="' + (cy + 5) + '" text-anchor="middle" font-size="14" fill="var(--muted)">記録がありません</text>';
@@ -1762,7 +1950,11 @@
       var e = { p: s.p * 4, f: s.f * 9, c: s.c * 4 };
       var et = e.p + e.f + e.c;
       var has = et > 0;
-      var pct = { p: has ? e.p / et * 100 : 0, f: has ? e.f / et * 100 : 0, c: has ? e.c / et * 100 : 0 };
+      // 表示と判定が食い違わないよう、小数1桁にそろえた値で判定する
+      var pct = { p: has ? r1(e.p / et * 100) : 0, f: has ? r1(e.f / et * 100) : 0, c: has ? r1(e.c / et * 100) : 0 };
+      var target = cfg.target || 2000;
+      var gRange = function (a) { return [Math.round(target * rg[a.k][0] / 100 / a.kcal), Math.round(target * rg[a.k][1] / 100 / a.kcal)]; };
+      var anyOver = has && AXES.some(function (a) { return pct[a.k] / ((rg[a.k][0] + rg[a.k][1]) / 2) > 1.65; });
 
       var dl = fmtDay(st.balDate);
       if (week) {
@@ -1777,17 +1969,16 @@
         '<div class="row tiny muted" style="justify-content:center;gap:14px;flex-wrap:wrap">' +
         '<span><span style="display:inline-block;width:14px;height:10px;background:var(--accent);opacity:.3;border-radius:2px;vertical-align:middle"></span> 理想の範囲</span>' +
         '<span><span style="display:inline-block;width:16px;border-top:2px dashed var(--accent);vertical-align:middle"></span> 理想の中心</span>' +
-        '<span><span style="display:inline-block;width:16px;border-top:2.5px solid var(--text);vertical-align:middle"></span> ' + (week ? '7日平均' : 'この日') + '</span></div>';
+        '<span><span style="display:inline-block;width:16px;border-top:2.5px solid var(--text);vertical-align:middle"></span> ' + (week ? '7日平均' : 'この日') + '</span>' + (anyOver ? '<span>▶ 図に収まらないほど多い</span>' : '') + '</div>';
 
       var JL = { ok: ['ok', '適正'], low: ['low', '不足'], high: ['high', '多め'] };
       $('bal-rows').innerHTML = AXES.map(function (a) {
         var j = JL[judge(pct[a.k], rg[a.k])];
-        return '<div class="pfc-row"><div><div class="bold small" style="color:' + a.color + '">' + a.letter + ' ' + a.name + '</div><div class="tiny muted">' + r1(s[a.k]) + 'g ・ 目安 ' + rg[a.k][0] + '〜' + rg[a.k][1] + '%</div></div>' +
-          '<div class="bold">' + (has ? Math.round(pct[a.k]) + '%' : '−') + '</div>' +
+        return '<div class="pfc-row"><div><div class="bold small" style="color:' + a.color + '">' + a.letter + ' ' + a.name + '</div><div class="tiny muted">' + r1(s[a.k]) + 'g（目安 ' + gRange(a)[0] + '〜' + gRange(a)[1] + 'g）</div></div>' +
+          '<div class="bold">' + (has ? pct[a.k].toFixed(1) + '%' : '−') + '</div>' +
           (has ? '<span class="pill ' + j[0] + '">' + j[1] + '</span>' : '<span class="pill">−</span>') + '</div>';
       }).join('');
 
-      var target = cfg.target || 2000;
       var kc = Math.round(s.kcal);
       var diff = target - kc;
       $('bal-kcal').innerHTML =
@@ -1806,6 +1997,8 @@
         if (jc === 'high') adv.push('炭水化物が多めです。主食を少し減らして、おかずを増やすとバランスが整います。');
         if (jc === 'low') adv.push('炭水化物が少なめです。ごはんやパンなどの主食もしっかり取りましょう。');
         if (!adv.length) adv.push('PFCバランスは目安の範囲内です。この調子です。');
+        // 今日は食事の途中かもしれないので、量の不足は終わった日と7日平均でだけ伝える
+        if (jp !== 'low' && s.p < gRange(AXES[0])[0] && (week || st.balDate < today)) adv.push('たんぱく質は、割合は足りていますが、量は目安（' + gRange(AXES[0])[0] + 'g〜）より少なめです。');
         if (!week && s.n === 1) adv.push('記録が1食だけなので、偏って見えることがあります。「7日平均」も見てみてください。');
       }
       $('bal-advice').innerHTML = adv.map(function (t) { return '<div>・' + esc(t) + '</div>'; }).join('');
@@ -1857,7 +2050,7 @@
         byKey[key].meals.push(m);
       });
       var html = renderChart();
-      groups.forEach(function (g) {
+      groups.slice(0, st.histDays).forEach(function (g) {
         var total = g.meals.reduce(function (a, m) { return a + sumItems(m.items).kcal; }, 0);
         html += '<div class="day"><span>' + esc(fmtDay(g.key)) + '</span><span>' + Math.round(total).toLocaleString() + ' kcal</span></div>';
         g.meals.forEach(function (m) {
@@ -1871,6 +2064,7 @@
             '</div><span class="muted" aria-hidden="true">›</span></button>';
         });
       });
+      if (groups.length > st.histDays) html += '<button type="button" class="btn block" data-act="hist-more">もっと見る（残り' + (groups.length - st.histDays) + '日分）</button>';
       box.innerHTML = html;
       box.querySelectorAll('img[data-photo]').forEach(function (img) {
         thumbUrl(img.dataset.photo).then(function (u) {
@@ -1925,14 +2119,14 @@
     async function openEdit(id) {
       var m = findMeal(id);
       if (!m) return;
-      if (st.draft && !confirm('作業中の解析結果を破棄して、この記録を編集しますか？')) return;
+      if ((st.draft || st.analysis) && !confirm('作業中の解析結果を破棄して、この記録を編集しますか？')) return;
+      if (st.analysis) { st.analysis.ctrl.abort(); st.analysis = null; stopTimer(); }
       var photo = null;
       try { photo = m.photoId ? await db.get('photos', m.photoId) : null; } catch (e) {}
       if (st.draft && st.draft.url) URL.revokeObjectURL(st.draft.url);
       st.draft = {
         id: m.id,
         photoId: m.photoId,
-        photoSaved: true,
         // 写真のない記録は、入力文（なければ料理名と量）をもとに再計算できるようにする
         text: photo ? '' : (m.srcText || m.items.map(function (it) { return it.name + (it.g ? ' ' + Math.round(it.g) + 'g' : ''); }).join('、')),
         full: photo ? (photo.full || photo.thumb) : null,
@@ -1953,17 +2147,29 @@
       if (!confirm('この記録を削除しますか？' + (names.length ? '\nGoogle Health 側の記録も削除します。' : ''))) return;
       var auth = names.length && needsInteractiveAuth() ? requestGoogleAuth(true).catch(function () {}) : null;
       try {
-        await queueDelete(names);
-        await db.del('meals', id);
-        if (m.photoId) { await db.del('photos', m.photoId); dropThumb(m.photoId); }
-        st.meals = st.meals.filter(function (x) { return x !== m; });
+        names = remoteNames(m);
+        var at = st.meals.indexOf(m);
+        if (at < 0) return;
+        st.meals.splice(at, 1); // 先に一覧から外し、送信処理が書き戻さないようにする
+        addToDelQueue(names);
+        var ops = [{ store: 'meals', del: id }];
+        if (m.photoId) ops.push({ store: 'photos', del: m.photoId });
+        if (names.length) ops.push({ store: 'kv', put: st.delQueue, key: 'deleteQueue' });
+        try {
+          await db.commit(ops);
+        } catch (e) {
+          st.meals.push(m); sortMeals(); dropFromDelQueue(names);
+          throw e;
+        }
+        if (m.photoId) dropThumb(m.photoId);
+        if (st.draft && st.draft.id === id) clearDraft();
         closeModal();
         renderSummary();
         renderHistory();
         refreshStatus();
         if (names.length && cfg.mode === 'live') {
           if (auth) await auth;
-          if (isTokenValid()) { toast('削除しました（Google Health 側も削除中…）'); syncAll(); }
+          if (isTokenValid()) { toast('削除しました（Google Health 側も削除中…）'); syncAll(true); }
           else toast('削除しました。Google Health 側は再認証後に削除します');
         } else if (names.length) {
           toast('削除しました。Google Health 側は連携モードに戻したときに削除します');
@@ -1988,7 +2194,7 @@
       if (auth) {
         try { await auth; } catch (e) { toast(e.message, true); renderHistory(); return; }
       }
-      syncAll();
+      syncAll(true);
     }
 
     // ===== クリック操作をまとめて処理 =====
@@ -1998,6 +2204,8 @@
       var act = el.dataset.act, v = el.dataset.v, id = el.dataset.id;
       switch (act) {
         case 'tab': setTab(v); break;
+        case 'bal-open': st.balMode = 'day'; setTab('balance'); break;
+        case 'hist-more': st.histDays += HIST_STEP; renderHistory(); break;
         case 'bal-day': {
           var bd = parseKey(st.balDate);
           bd.setDate(bd.getDate() + Number(v));
