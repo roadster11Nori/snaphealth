@@ -188,21 +188,20 @@
         </div>
         <div class="card stack center">
           <div style="font-size:40px">📸</div>
-          <h2>食事の写真を撮影・選択</h2>
-          <p class="small muted" style="margin:0">写真1枚から料理・カロリー・PFCをAIが推定します</p>
+          <h2>食事を記録</h2>
+          <p class="small muted" style="margin:0;text-wrap:balance">写真か文字から、料理・カロリー・PFCをAIが推定します</p>
           <div class="g2">
             <button id="btn-cam" type="button" class="btn primary">📷 カメラ</button>
             <button id="btn-gal" type="button" class="btn dark">🖼️ 写真を選ぶ</button>
           </div>
           <input id="inp-cam" type="file" accept="image/*" capture="environment" class="hidden" />
           <input id="inp-gal" type="file" accept="image/*" class="hidden" />
-          <div style="text-align:left;border-top:1px solid var(--line);padding-top:12px">
-            <div class="small bold muted" style="margin-bottom:8px">✨ テスト用サンプル</div>
-            <div class="g3">
-              <button type="button" class="opt" data-act="sample" data-v="salmon">🐟<br>焼き鮭定食</button>
-              <button type="button" class="opt" data-act="sample" data-v="salad">🥗<br>チキンサラダ</button>
-              <button type="button" class="opt" data-act="sample" data-v="curry">🍛<br>カツカレー</button>
-            </div>
+          <button id="btn-text" type="button" class="btn block" aria-expanded="false" aria-controls="text-form">✏️ 文字で入力</button>
+          <div id="text-form" class="stack hidden" style="text-align:left;gap:8px">
+            <label class="field" for="inp-text" style="margin:0">食べたもの（まとめて書けます）</label>
+            <textarea id="inp-text" class="input" rows="3" maxlength="500" placeholder="例：チャーハン半分、卵焼き2切れ、味噌汁"></textarea>
+            <div class="tiny muted">量を書かないときは、一般的な1人前で計算します。</div>
+            <button id="btn-text-go" type="button" class="btn primary block">解析する</button>
           </div>
         </div>
       </div>
@@ -223,6 +222,7 @@
             <textarea id="res-title" class="title" rows="2" aria-label="食事のタイトル"></textarea>
           </div>
         </div>
+        <div id="res-text" class="small muted hidden" style="word-break:break-word"></div>
         <p id="res-tip" class="box-soft small" style="margin:0"></p>
         <div id="meal-types" class="g4"></div>
         <input id="res-time" type="datetime-local" class="input" aria-label="食べた日時" />
@@ -235,7 +235,7 @@
             <div class="stat"><div class="k">炭水化物</div><div id="res-c" class="v c-c">0g</div></div>
             <div class="stat"><div class="k">食物繊維</div><div id="res-fb" class="v c-fb">0g</div></div>
           </div>
-          <div class="tiny muted">※ 写真からのAI推定値です。量はグラム数を直すと再計算されます。</div>
+          <div class="tiny muted">※ AIによる推定値です。量はグラム数を直すと再計算されます。</div>
         </div>
 
         <div>
@@ -930,7 +930,7 @@
           on: true
         };
       });
-      if (!items.length) throw new Error('料理を見つけられませんでした。撮り直すか、一言で補足してください');
+      if (!items.length) throw new Error('料理を見つけられませんでした。撮り直すか、入力の内容を変えてお試しください');
       var conf = Number(j.confidenceScore);
       conf = (!isFinite(conf) || conf <= 0) ? null : conf <= 1 ? Math.round(conf * 100) : Math.min(100, Math.round(conf));
       return {
@@ -952,8 +952,21 @@
       },
       required: ['name', 'estimatedGrams', 'kcal', 'proteinG', 'fatG', 'carbsG', 'source']
     };
-    function buildPrompt(correction, prev, nExtra, labelMode) {
-      var p =
+    function textPrompt(text, nImg) {
+      return '日本の家庭料理や外食に精通した管理栄養士として、ユーザーが文字で入力した食事内容から栄養を推定してください。' +
+        '\n\n【食べたもの】\n' + text +
+        '\n\nルール：\n・書かれている料理をそれぞれ別の品目に分ける。書かれていない料理は追加しない。' +
+        '\n・「半分」「2切れ」「大盛り」「150g」など量の指定があれば必ず反映する。指定がなければ日本の一般的な1人前とする。' +
+        '\n・料理名は入力の表現をいかす。店名や商品名があれば残す。' +
+        '\n・各品目の推定重量(g)と、その量でのカロリー(kcal)・タンパク質(g)・脂質(g)・炭水化物(g)・食物繊維(g)・糖類(g)・ナトリウム(mg)を日本語のJSONで返す。' +
+        '\n・confidenceScoreは0〜100の整数。量や料理があいまいなほど低くする。' +
+        '\n・食べ物や飲み物が書かれていなければ items を空にする。' +
+        (nImg > 0
+          ? '\n\n添付画像' + nImg + '枚は、商品の「栄養成分表示」です。読み取れた品目は表示値を最優先で使い、source を "label"、labelNote に基準（例：「1袋(50g)あたり」）を書き、食べた量に換算してください。食塩相当量(g)しかない場合は、ナトリウム(mg)＝食塩相当量(g)×393。読み取れない品目は source を "estimate" にしてください。'
+          : '\n・source は "estimate" にする。');
+    }
+    function buildPrompt(correction, prev, nExtra, labelMode, text) {
+      var p = text ? textPrompt(text, nExtra + 1) :
         '日本の家庭料理や外食に精通した管理栄養士として、この食事画像を解析してください。' +
         '食卓全体の構成・器の種類・食材の表面の質感（果物の瑞々しさや切り口、煮物の照りや汁気、揚げ物の衣など）を注意深く観察し、' +
         '見た目が似ている食材（例：カットされた梨やリンゴとカブ・大根の煮物、豆腐とチーズなど）を混同しないよう慎重に判別してください。' +
@@ -1058,7 +1071,7 @@
       return parts.filter(function (p) { return p.text && !p.thought; }).map(function (p) { return p.text; }).join('\n');
     }
     function callGemini(b64s, o) {
-      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1, o.labelMode);
+      var prompt = buildPrompt(o.correction, o.prev, b64s.length - 1, o.labelMode, o.text);
       return geminiLoop({
         models: o.hi ? MODELS_HI : MODELS,
         timeout: o.hi ? 35000 : 25000,
@@ -1077,14 +1090,17 @@
     function safeUrl(u) { return /^https:\/\//i.test(u || '') ? u : null; }
     function webSearchStep(b64s, o) {
       var prompt =
-        'この写真に写っている既製品（パッケージ商品・コンビニ商品・加工食品）を特定してください。' +
-        '商品名・メーカー・内容量が写真から読み取れる商品だけを対象にし、Google検索で、メーカー公式サイトなど信頼できるページから栄養成分表示' +
+        (o.text
+          ? 'ユーザーが食べたものを文字で入力しました。この中の既製品（パッケージ商品・コンビニ商品・加工食品）と、外食チェーンのメニューを特定してください。\n\n【食べたもの】\n' + o.text + '\n\n'
+          : 'この写真に写っている既製品（パッケージ商品・コンビニ商品・加工食品）と、外食チェーンのメニューを特定してください。') +
+        (o.names ? '現在の記録の料理名（ユーザーが直した名前を含む）：' + o.names + '\n' : '') +
+        '商品名や店名が' + (o.text ? '入力' : '写真・料理名・補足') + 'から分かるものだけを対象にし、Google検索で、メーカーや店の公式サイトなど信頼できるページから栄養成分' +
         '（エネルギー・たんぱく質・脂質・炭水化物・食物繊維・糖類・食塩相当量またはナトリウム。何gあたり・何食分あたりか）を探してください。' +
         '\n\n守ること：\n・検索で実際に確認できた数値だけを書く。推測で埋めない。他の商品や似た商品の数値を流用しない。' +
         '\n・商品ごとに「商品名／メーカー／基準（例：1袋50gあたり）／各数値／どのページで確認したか」を日本語で簡潔に書く。' +
-        '\n・見つからない商品は「見つからない」と書く。手作り料理や外食など、パッケージ商品でないものは無視する。' +
+        '\n・見つからない商品は「見つからない」と書く。手作り料理や、商品名・店名が分からない料理は無視する。' +
         (o.hint ? '\n\nユーザーからの補足：' + o.hint : '') +
-        (b64s.length > 1 ? '\n\n画像は' + b64s.length + '枚あります。1枚目が全体、2枚目以降は商品の裏面などの追加写真です。' : '');
+        (!o.text && b64s.length > 1 ? '\n\n画像は' + b64s.length + '枚あります。1枚目が全体、2枚目以降は商品の裏面などの追加写真です。' : '');
       return geminiLoop({
         models: MODELS_HI,
         quotaMsg: 'Google検索は、Gemini APIの無料枠では使えません（429）。AI Studioで課金設定をすると使えます。使わない場合は「📋 裏面の栄養成分表示」を撮ってください',
@@ -1115,10 +1131,12 @@
     }
     function webStructureStep(research, prevItems, o) {
       var prompt =
-        '次の【調査メモ】は、写真の既製品について、Web検索で確認した栄養成分の情報です。' +
-        '【現在の記録】の品目のうち、調査メモで数値が確認できた既製品だけを、その数値で置き換えたJSONを返してください。' +
+        '次の【調査メモ】は、食べた既製品・外食メニューについて、Web検索で確認した栄養成分の情報です。' +
+        '【現在の記録】の品目のうち、調査メモで数値が確認できたものだけを、その数値で置き換えたJSONを返してください。' +
         '\n\nルール：\n・数値が調査メモに書かれている品目は source を "web" にし、labelNote に「商品名・基準（例：1袋50gあたり）」を書く。' +
         '\n・表示が100gあたりや1食分あたりの場合は、現在の記録のグラム数（食べる量）に換算して、estimatedGramsと各栄養素にその量の値を入れる。' +
+        '\n・「1個」「1食」あたりの表示で重量が分からない場合は、食べた個数や割合を掛けた値を入れ、estimatedGramsは現在の記録のままにする。' +
+        (o.text ? '\n・食べた量は、ユーザーの入力「' + o.text + '」に従う。' : '') +
         '\n・食塩相当量(g)しかない場合は、ナトリウム(mg)＝食塩相当量(g)×393。' +
         '\n・調査メモに「見つからない」とある品目や、メモに無い品目は、現在の記録の値のまま変えない（source もそのまま）。' +
         '\n・source が "label" の品目は絶対に変更しない。' +
@@ -1178,49 +1196,53 @@
       if (st.analysis) return;
       var ctrl = new AbortController();
       st.analysis = { ctrl: ctrl };
-      var reuse = !o.blob;
+      var reuse = !o.blob && !o.text;
       if (!reuse && !cfg.apikey.trim()) {
         st.analysis = null;
         toast('「⚙️ 設定」で Gemini API キーを設定してください', true);
         setTab('settings');
         return;
       }
-      startTimer(o.label ? '栄養成分表示を読み取り中...' : reuse ? (o.correction ? 'ご指摘を反映して再計算中...' : '高精度で再解析中...') : 'AIが栄養素を解析中...');
+      startTimer(o.label ? '栄養成分表示を読み取り中...' : reuse ? (o.correction ? 'ご指摘を反映して再計算中...' : '高精度で再解析中...') : o.text ? '入力内容から栄養素を計算中...' : 'AIが栄養素を解析中...');
       setView('loading');
       try {
         var photo = null;
-        if (!reuse) {
+        if (o.blob) {
           setPhase('画像を最適化しています...');
           photo = await processPhoto(o.blob);
           if (ctrl.signal.aborted) return;
         }
-        var full = photo ? photo.full : st.draft.full;
-        if (!full) throw new Error('再解析する写真がありません');
-        var extras = photo ? [] : (st.draft.extra || []).slice();
+        var full = photo ? photo.full : reuse ? st.draft.full : null;
+        var text = o.text || (reuse && !full ? st.draft.text : '');
+        if (!full && !text) throw new Error('再解析できる写真や入力がありません');
+        var extras = reuse ? (st.draft.extra || []).slice() : [];
         if (o.label) {
           setPhase('追加の写真を最適化しています...');
           extras.push((await processPhoto(o.label)).full);
           if (ctrl.signal.aborted) return;
         }
-        var b64s = await Promise.all([full].concat(extras).map(blobToB64));
+        var b64s = await Promise.all((full ? [full] : []).concat(extras).map(blobToB64));
         var ai = await callGemini(b64s, {
           correction: o.correction || '',
           prev: reuse && (o.correction || o.label) ? draftPrev() : null,
           labelMode: Boolean(o.label),
+          text: text,
           hi: Boolean(o.hi),
           signal: ctrl.signal,
           onStep: function (model, i) { setPhase(i === 0 ? 'AIで解析中 (' + model + ')' : '別モデルに切替中 (' + model + ')'); }
         });
         if (ctrl.signal.aborted) return;
 
-        if (photo) {
+        if (!reuse) {
+          if (text) ai.items.forEach(function (it) { it.src = 'estimate'; it.note = ''; }); // 文字だけなのでラベル値はありえない
           st.draft = {
             id: null,
-            photoId: uid(),
+            text: text,
+            photoId: photo ? uid() : null,
             photoSaved: false,
-            full: photo.full,
-            thumb: photo.thumb,
-            url: URL.createObjectURL(photo.full),
+            full: photo ? photo.full : null,
+            thumb: photo ? photo.thumb : null,
+            url: photo ? URL.createObjectURL(photo.full) : '',
             title: ai.title, tip: ai.tip, conf: ai.conf,
             meal: detectMeal(),
             time: nowLocal(),
@@ -1272,6 +1294,17 @@
     }
     $('inp-cam').onchange = onFile;
     $('inp-gal').onchange = onFile;
+    $('btn-text').onclick = function () {
+      var open = $('text-form').classList.toggle('hidden') === false;
+      $('btn-text').setAttribute('aria-expanded', String(open));
+      if (open) $('inp-text').focus();
+    };
+    $('btn-text-go').onclick = function () {
+      var t = $('inp-text').value.trim();
+      if (!t) { toast('食べたものを入力してください（例：チャーハン半分、味噌汁）', true); return; }
+      $('inp-text').blur();
+      analyze({ text: t });
+    };
 
     // ===== 解析結果（下書き）の表示 =====
     function renderDraft() {
@@ -1284,14 +1317,17 @@
       $('res-title').value = d.title;
       $('res-tip').textContent = '💡 ' + (d.tip || 'バランスよく食べましょう');
       $('res-time').value = d.time;
-      $('btn-reset').textContent = d.id ? '編集をやめる' : '撮り直す';
+      $('btn-reset').textContent = d.id ? '編集をやめる' : d.full ? '撮り直す' : '入力し直す';
       $('btn-save').textContent = d.id ? '✅ 変更を保存する' : '✅ この食事を記録する';
-      $('btn-hi').disabled = !d.full;
-      $('btn-label').disabled = !d.full;
-      $('btn-web').disabled = !d.full;
+      var canAi = Boolean(d.full || d.text);
+      $('res-text').textContent = d.full || !d.text ? '' : '✏️ ' + d.text;
+      $('res-text').classList.toggle('hidden', Boolean(d.full || !d.text));
+      $('btn-hi').disabled = !canAi;
+      $('btn-label').disabled = !canAi;
+      $('btn-web').disabled = !canAi;
       var ne = (d.extra || []).length;
       $('extra-count').textContent = ne ? ' 追加写真：' + ne + '枚' : '';
-      $('btn-recalc').disabled = !d.full;
+      $('btn-recalc').disabled = !canAi;
       renderMealButtons();
       renderDraftItems();
     }
@@ -1379,20 +1415,21 @@
     };
     async function webLookup() {
       var d = st.draft;
-      if (!d || !d.full || st.analysis) return;
+      if (!d || !(d.full || d.text) || st.analysis) return;
       if (!cfg.apikey.trim()) { toast('「⚙️ 設定」で Gemini API キーを設定してください', true); return; }
       var ctrl = new AbortController();
       st.analysis = { ctrl: ctrl };
       startTimer('Webで商品の栄養成分を調べ中...');
       setView('loading');
       try {
-        var b64s = await Promise.all([d.full].concat(d.extra || []).map(blobToB64));
+        var b64s = await Promise.all((d.full ? [d.full] : []).concat(d.extra || []).map(blobToB64));
+        var webText = d.full ? '' : d.text;
         var step = function (label) { return function (model, i) { setPhase(label + (i === 0 ? '' : '（別モデルに切替中）')); }; };
-        var found = await webSearchStep(b64s, { hint: $('res-correction').value.trim(), signal: ctrl.signal, onStep: step('Web検索中...') });
+        var found = await webSearchStep(b64s, { text: webText, names: activeItems(d.items).map(function (it) { return it.name; }).join('、'), hint: $('res-correction').value.trim(), signal: ctrl.signal, onStep: step('Web検索中...') });
         if (ctrl.signal.aborted) return;
         if (!found.sources.length) throw new Error('参照できるWebページが見つかりませんでした。商品名を一言で補足するか、裏面を撮ってください');
         var prev = draftPrev().items;
-        var out = await webStructureStep(found.text, prev, { title: d.title, signal: ctrl.signal, onStep: step('数値を整理中...') });
+        var out = await webStructureStep(found.text, prev, { title: d.title, text: webText, signal: ctrl.signal, onStep: step('数値を整理中...') });
         if (ctrl.signal.aborted) return;
         out.items.forEach(function (it) { if (it.src === 'web') it.refs = found.sources; });
         var nw = out.items.filter(function (it) { return it.src === 'web'; }).length;
@@ -1423,7 +1460,7 @@
     }
     $('btn-web').onclick = webLookup;
     $('btn-label').onclick = function () {
-      if (!st.draft || !st.draft.full) return;
+      if (!st.draft || !(st.draft.full || st.draft.text)) return;
       if ((st.draft.extra || []).length >= 3) { toast('追加の写真は3枚までです', true); return; }
       $('inp-label').click();
     };
@@ -1475,6 +1512,7 @@
           tip: d.tip || '',
           conf: d.conf,
           photoId: d.full ? d.photoId : null,
+          srcText: d.full ? '' : (d.text || ''),
           items: items,
           sync: { state: state, remote: {}, split: null, error: '' }
         };
@@ -1490,6 +1528,7 @@
         sortMeals();
         requestPersist();
         var wasEdit = Boolean(existing);
+        if (!wasEdit && d.text) $('inp-text').value = '';
         clearDraft();
         renderSummary();
         refreshStatus();
@@ -1854,6 +1893,7 @@
         '<div class="row between" style="align-items:baseline"><span class="small bold">合計エネルギー</span><span><span class="big" style="color:var(--accent-text)">' + Math.round(s.kcal) + '</span> <span class="small bold">kcal</span></span></div>' +
         '<div class="stats">' + stat('たんぱく質', r1(s.p) + 'g', 'c-p') + stat('脂質', r1(s.f) + 'g', 'c-f') + stat('炭水化物', r1(s.c) + 'g', 'c-c') + stat('食物繊維', r1(s.fb) + 'g', 'c-fb') + '</div>' +
         '<div class="stats" style="grid-template-columns:repeat(2,1fr)">' + stat('糖類', r1(s.sg) + 'g', '') + stat('食塩相当量', salt + 'g', 'c-salt') + '</div></div>';
+      if (m.srcText) html += '<div class="small muted" style="word-break:break-word">✏️ ' + esc(m.srcText) + '</div>';
       if (m.tip) html += '<div class="box-soft small"><b>💡 AIアドバイス：</b>' + esc(m.tip) + '</div>';
       html += '<div class="list">' + m.items.map(function (it) {
         var n = itemN(it);
@@ -1893,6 +1933,8 @@
         id: m.id,
         photoId: m.photoId,
         photoSaved: true,
+        // 写真のない記録は、入力文（なければ料理名と量）をもとに再計算できるようにする
+        text: photo ? '' : (m.srcText || m.items.map(function (it) { return it.name + (it.g ? ' ' + Math.round(it.g) + 'g' : ''); }).join('、')),
         full: photo ? (photo.full || photo.thumb) : null,
         thumb: photo ? photo.thumb : null,
         url: photo ? URL.createObjectURL(photo.full || photo.thumb) : '',
@@ -1949,34 +1991,6 @@
       syncAll();
     }
 
-    // ===== サンプル画像 =====
-    function makeSample(kind) {
-      var c = document.createElement('canvas');
-      c.width = 640; c.height = 480;
-      var x = c.getContext('2d');
-      x.fillStyle = '#f5ebe0'; x.fillRect(0, 0, 640, 480);
-      x.fillStyle = '#ffffff'; x.fillRect(36, 36, 568, 408);
-      x.textAlign = 'center';
-      x.font = 'bold 26px sans-serif';
-      function circle(color, cx, cy, r) { x.fillStyle = color; x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.fill(); }
-      function ellipse(color, cx, cy, rx, ry) { x.fillStyle = color; x.beginPath(); x.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); x.fill(); }
-      if (kind === 'salmon') {
-        x.fillStyle = '#fb7185'; x.fillRect(90, 95, 220, 85);
-        circle('#e2e8f0', 195, 315, 78); circle('#d97706', 435, 315, 72); circle('#15803d', 455, 145, 56);
-        x.fillStyle = '#0f172a'; x.fillText('焼き鮭定食（鮭・白米160g・味噌汁・おひたし）', 320, 425);
-      } else if (kind === 'salad') {
-        circle('#22c55e', 320, 225, 145);
-        x.fillStyle = '#eab308'; x.fillRect(230, 155, 115, 80);
-        circle('#84cc16', 395, 200, 44); circle('#ffffff', 280, 290, 36); circle('#facc15', 280, 290, 18);
-        x.fillStyle = '#0f172a'; x.fillText('グリルチキンとアボカド・ゆで卵のサラダボウル', 320, 425);
-      } else {
-        ellipse('#f1f5f9', 320, 230, 220, 140); ellipse('#ffffff', 225, 230, 95, 100); ellipse('#78350f', 395, 230, 120, 105);
-        x.fillStyle = '#d97706'; x.fillRect(245, 165, 155, 105);
-        x.fillStyle = '#0f172a'; x.fillText('ロースカツカレー（普通盛り）', 320, 425);
-      }
-      return new Promise(function (res) { c.toBlob(res, 'image/png'); });
-    }
-
     // ===== クリック操作をまとめて処理 =====
     document.addEventListener('click', function (e) {
       var el = e.target.closest('[data-act]');
@@ -2013,7 +2027,6 @@
             renderDraftItems();
           }
           break;
-        case 'sample': makeSample(v).then(function (b) { if (b) analyze({ blob: b }); }); break;
         case 'theme': cfg.theme = v; saveCfg(); applyTheme(); break;
         case 'mode':
           cfg.mode = v;
